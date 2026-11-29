@@ -206,6 +206,17 @@ def render_v2_explorer(case_id: str | None = None, *, review: str = "supported")
             or journey["source_id"] != selected["source_id"]
             or journey["stage_b4"] != "LINKED_REVIEW_ONLY_UNVERIFIED"):
         raise V2ExplorerError("CASE_CAPSULE_BOOK_IDENTITY_DRIFT")
+    linked = [entry for entry in book["source_provenance"]
+              if entry["source_id"] == selected["source_id"]]
+    if (len(linked) != 1
+            or linked[0]["tag"] != selected["source_tag"]
+            or linked[0]["sha256"] != selected["source_document_sha256"]
+            or book["capsule_ids"] != []
+            or book["capsule_link_status"] != "NOT_AVAILABLE_DO_NOT_INVENT"
+            or book["rights_approved"] is not False
+            or book["export_allowed"] is not False
+            or book["released"] is not False):
+        raise V2ExplorerError("B4_SOURCE_OR_DIRECT_CAPSULE_STATUS_DRIFT")
     name, detail = LABELS[selected["source_id"]]
     steps = [
         ("01", "기존 SkillBook 사례", selected["case_id"]),
@@ -229,7 +240,8 @@ def render_v2_explorer(case_id: str | None = None, *, review: str = "supported")
         '<span class="eyebrow">B0 + B1 + B2 → B4 / 읽기 전용</span>'
         '<h1>' + _e(name) + '</h1><p>' + _e(detail) + '</p>'
         '<section class="panel" aria-label="근거 연결 세 단계">'
-        '<span class="tag">동일 출처·태그·해시 연결 확인</span><h2>3단계 근거 연결</h2>'
+        '<span class="tag">공식 출처·태그·해시 일치 / SkillBook 원본 직접 결속 미완료</span>'
+        '<h2>3단계 근거 대조</h2>'
         '<ol>' + listing + '</ol></section>'
         '<section class="panel"><h2>공개 출처와 적용 범위</h2>'
         '<p>문서 버전: <strong>' + _e(selected["source_tag"]) + '</strong></p>'
@@ -239,6 +251,8 @@ def render_v2_explorer(case_id: str | None = None, *, review: str = "supported")
         '<p><a href="' + _e(selected["official_url"]) +
         '" rel="noopener noreferrer" target="_blank">공식 공개 문서 열기</a></p></section>'
         '<section class="panel"><h2>B4 · 재사용 원리 SkillBook</h2>'
+        '<p>이 화면에서 동일 출처를 대조했지만 SkillBook 초안 자체의 '
+        'Capsule 직접 결속은 아직 미완료입니다. 승인된 재사용 패키지가 아닙니다.</p>'
         '<p>다른 기술로 일반화하기 전에는 권한, 입력 크기, 실패 시 중단 조건, '
         '출력 정보 노출 범위를 각각 확인해야 합니다.</p>' +
         chapters + '</section>'

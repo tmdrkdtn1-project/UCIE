@@ -30,6 +30,50 @@ class TestUCIEV2Explorer(unittest.TestCase):
                 self.assertIn("SkillBook", html)
                 self.assertIn("REVIEW_ONLY_UNVERIFIED", html)
 
+    def test_library_qualifies_source_join_not_direct_book_binding(self):
+        from ucie_miner.b4_skillbook_draft_v01 import build_b4_skillbook
+        book = build_b4_skillbook()
+        self.assertEqual(book["capsule_link_status"],
+                         "NOT_AVAILABLE_DO_NOT_INVENT")
+        self.assertEqual(book["capsule_ids"], [])
+        for cap in build_pinned_b1_capsules():
+            with self.subTest(case=cap["case_id"]):
+                html = render_v2_explorer(cap["case_id"])
+                self.assertIn("SkillBook 원본 직접 결속 미완료", html)
+                self.assertIn("승인된 재사용 패키지가 아닙니다", html)
+                self.assertNotIn("직접 Capsule 결속 완료", html)
+
+    def test_library_rejects_forged_b4_source_and_release_status(self):
+        from copy import deepcopy
+        from unittest.mock import patch
+        from ucie_miner import v2_b1_b4_explorer_v01 as explorer
+        original = explorer.build_b4_skillbook()
+        case = build_pinned_b1_capsules()[0]["case_id"]
+        for field, value in (
+            ("capsule_link_status", "VERIFIED"),
+            ("rights_approved", True),
+            ("export_allowed", True),
+        ):
+            forged = deepcopy(original)
+            forged[field] = value
+            with self.subTest(field=field), patch.object(
+                explorer, "build_b4_skillbook", return_value=forged,
+            ), self.assertRaisesRegex(
+                explorer.V2ExplorerError,
+                "B4_SOURCE_OR_DIRECT_CAPSULE_STATUS_DRIFT",
+            ):
+                render_v2_explorer(case)
+        forged = deepcopy(original)
+        forged["source_provenance"][0]["sha256"] = "0" * 64
+        for cap in build_pinned_b1_capsules():
+            if cap["source_id"] == original["source_provenance"][0]["source_id"]:
+                with patch.object(explorer, "build_b4_skillbook",
+                                  return_value=forged), self.assertRaisesRegex(
+                    explorer.V2ExplorerError,
+                    "B4_SOURCE_OR_DIRECT_CAPSULE_STATUS_DRIFT",
+                ):
+                    render_v2_explorer(cap["case_id"])
+
     def test_no_mutating_actions_on_preview(self):
         for name in (None, *[c["case_id"] for c in build_pinned_b1_capsules()]):
             html = render_v2_explorer(name).lower()

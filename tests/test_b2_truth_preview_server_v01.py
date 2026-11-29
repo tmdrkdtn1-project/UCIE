@@ -116,6 +116,43 @@ class B2TruthPreviewTests(unittest.TestCase):
         ), self.assertRaisesRegex(ValueError, "B1_B2_B3_PINNED_IDENTITY_DRIFT"):
             route_truth_request("GET", ROUTE + "?case=" + cap["case_id"])
 
+    def test_b4_principle_visible_without_forging_direct_capsule_link(self):
+        from ucie_miner.b4_skillbook_draft_v01 import build_b4_skillbook
+        book = build_b4_skillbook()
+        self.assertEqual(book["capsule_link_status"],
+                         "NOT_AVAILABLE_DO_NOT_INVENT")
+        for cap in build_pinned_b1_capsules():
+            with self.subTest(case=cap["case_id"]):
+                status, page = route_truth_request(
+                    "GET", ROUTE + "?case=" + cap["case_id"])
+                self.assertEqual(status, 200)
+                self.assertIn("이 기술을 재사용할 때의 원리", page)
+                self.assertIn("공식 문서가 입증한 범용 원칙이 아닙니다", page)
+                self.assertIn(book["skillbook_id"], page)
+                self.assertIn(book["content_sha256"], page)
+                self.assertIn(cap["capsule_id"], page)
+                self.assertIn("직접 Capsule 결속은 아직 미완료입니다", page)
+                self.assertNotIn("SkillBook 배포 승인 완료", page)
+
+    def test_b4_wrong_provenance_and_forged_rights_fail_closed(self):
+        from copy import deepcopy
+        from ucie_miner.b4_skillbook_draft_v01 import build_b4_skillbook
+        original = build_b4_skillbook()
+        cap = build_pinned_b1_capsules()[0]
+        for field, altered_value in (
+            ("capsule_link_status", "DIRECT_VERIFIED"),
+            ("export_allowed", True),
+            ("content_sha256", "0" * 64),
+        ):
+            forged = deepcopy(original)
+            forged[field] = altered_value
+            with self.subTest(field=field), patch(
+                "ucie_miner.b2_truth_preview_server_v01.build_b4_skillbook",
+                return_value=forged,
+            ), self.assertRaisesRegex(
+                ValueError, "B4_BOOK_SOURCE_OR_DIRECT_CAPSULE_STATUS_DRIFT"):
+                route_truth_request("GET", ROUTE + "?case=" + cap["case_id"])
+
     def test_declared_mismatch_proposes_one_affected_case_only(self):
         from urllib.parse import urlencode
         from ucie_miner.b1_b2_b3_truth_journey_v01 import build_truth_journey
