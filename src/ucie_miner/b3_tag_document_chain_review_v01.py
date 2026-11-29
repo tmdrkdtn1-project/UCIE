@@ -75,6 +75,8 @@ def reconcile_tagged_source_chain(
     except SourceReviewError as exc:
         raise TagChainError("PINNED_UCIE_SOURCE_ID_DRIFT") from exc
     src = book["source_evidence"]
+    if src.get("publisher") != source_id.removeprefix("doc:"):
+        raise TagChainError("SOURCE_PUBLISHER_PIN_DRIFT")
     anchor = BASELINE_ANCHORS[source_id]
     _strict(snapshot, ("repository", "tag", "tag_ref",
                        "annotated_tag", "commit", "document"),
