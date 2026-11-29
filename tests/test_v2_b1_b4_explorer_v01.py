@@ -74,6 +74,53 @@ class TestUCIEV2Explorer(unittest.TestCase):
                 ):
                     render_v2_explorer(cap["case_id"])
 
+    def test_opt_in_direct_capsule_draft_revision_source_bound(self):
+        from ucie_miner.b4_skillbook_draft_v01 import (
+            build_b4_skillbook, build_source_linked_b4_skillbook,
+        )
+        baseline, linked = build_b4_skillbook(), build_source_linked_b4_skillbook()
+        self.assertEqual(baseline["capsule_ids"], [])
+        self.assertEqual(linked["parent_draft_sha256"], baseline["content_sha256"])
+        self.assertEqual(len(linked["capsule_ids"]), 2)
+        self.assertEqual(linked["capsule_link_status"],
+                         "FIRST_PARTY_EXACT_SOURCE_PIN_LINKED_REVIEW_ONLY")
+        self.assertFalse(linked["export_allowed"])
+        self.assertFalse(linked["rights_approved"])
+        self.assertFalse(linked["released"])
+        self.assertEqual(linked["test_receipts"], [])
+        for cap in build_pinned_b1_capsules():
+            match = next(row for row in linked["capsule_lineage"]
+                         if row["source_id"] == cap["source_id"])
+            self.assertEqual(match["capsule_id"], cap["capsule_id"])
+            self.assertEqual(match["capsule_sha256"], cap["content_sha256"])
+            html = render_v2_explorer(cap["case_id"])
+            self.assertIn(linked["content_sha256"], html)
+            self.assertIn("외부 원본 인증·독립 QA·권리 승인", html)
+
+    def test_source_linked_draft_rejects_forged_capsule_and_book(self):
+        from copy import deepcopy
+        from unittest.mock import patch
+        from ucie_miner import b4_skillbook_draft_v01 as draft
+        from ucie_miner import v2_b1_b4_explorer_v01 as explorer
+        caps = draft.build_source_linked_b4_skillbook()
+        self.assertEqual(caps, draft.build_source_linked_b4_skillbook())
+        forged = deepcopy(caps)
+        forged["capsule_lineage"][0]["capsule_id"] = "FORGED"
+        case = next(c["case_id"] for c in build_pinned_b1_capsules()
+                    if c["source_id"] == caps["capsule_lineage"][0]["source_id"])
+        with patch.object(explorer, "build_source_linked_b4_skillbook",
+                          return_value=forged), self.assertRaisesRegex(
+                              explorer.V2ExplorerError,
+                              "B4_LINKED_REVISION_SOURCE_OR_CAPSULE_DRIFT"):
+            render_v2_explorer(case)
+        from ucie_miner import b1_b4_skillbook_capsule_link_v01 as b1
+        source = deepcopy(list(b1.build_pinned_b1_capsules()))
+        source[0]["source_document_sha256"] = "0" * 64
+        with patch.object(b1, "build_pinned_b1_capsules",
+                          return_value=tuple(source)), self.assertRaises(
+                              draft.B4SkillBookError):
+            draft.build_source_linked_b4_skillbook()
+
     def test_no_mutating_actions_on_preview(self):
         for name in (None, *[c["case_id"] for c in build_pinned_b1_capsules()]):
             html = render_v2_explorer(name).lower()
