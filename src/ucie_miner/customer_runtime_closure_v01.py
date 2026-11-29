@@ -33,9 +33,9 @@ ENTRY_MODULES = (
 )
 PREVIEW_SOURCE = "src/ucie_miner/customer_portable_preview_v01.py"
 REVISION_B = "UCIE_C1_DISPOSABLE_GENERATION_B"
-# Eight additional UCIE-only B3-B5/B4 review modules; the strict ceiling remains
+# Nine additional UCIE-only B3-B5/B4 review modules; the strict ceiling remains
 # exact and all byte, symlink, AST and package boundary gates remain unchanged.
-MAX_SOURCE_FILES = 258
+MAX_SOURCE_FILES = 259
 MAX_SOURCE_BYTES = 8_000_000
 MAX_FILE_BYTES = 260_000
 MAX_STAGE_BYTES = 11_000_000
