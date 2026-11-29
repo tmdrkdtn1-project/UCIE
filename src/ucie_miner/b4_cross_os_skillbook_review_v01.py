@@ -87,6 +87,14 @@ def build_cross_os_skillbook_review(receipts: object = None) -> dict:
             or {t.get("case_id") for t in plan.get("tasks", [])} != CASE_IDS
             or len(plan.get("tasks", [])) != 2):
         raise CrossOSReviewError("B5_NO_HUMAN_OBSERVATIONS_CONTRACT_DRIFT")
+    task_by_case = {t["case_id"]: t for t in plan["tasks"]}
+    for c in cases:
+        task = task_by_case[c["case_id"]]
+        if (task.get("capsule_id") != c.get("capsule_id")
+                or task.get("source_tag") != c.get("old_tag")
+                or task.get("source_document_sha256") !=
+                   c.get("baseline_source_sha256")):
+            raise CrossOSReviewError("B5_CAPSULE_SOURCE_OR_VERSION_DRIFT")
     rows = []
     for c in sorted(cases, key=lambda x: x["source_id"]):
         sid = c["source_id"]
