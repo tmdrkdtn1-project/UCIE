@@ -16,7 +16,7 @@ from .local_v1_priority_v01 import require_local_work
 SCHEMA = "UCIE_B3_DOCUMENTED_SCANDIR_315_DELTA_V01"
 SOURCE_OLD = "https://docs.python.org/3.14/library/os.html"
 SOURCE_NEW = "https://docs.python.org/3.15/library/os.html"
-DOCUMENTED_CHANGE = "os.scandir(-1) raises OSError(errno.EBADF) in Python 3.15"
+DOCUMENTED_CHANGE = "Python 3.15 Unix fd path: os.scandir(-1) raises OSError(errno.EBADF); Windows rejects integer paths with TypeError"
 PYTHON_CASE = "UCIE-SKILLBOOK-PY-SCANDIR-001"
 GIT_CASE = "UCIE-SKILLBOOK-GIT-PORCELAIN-002"
 
@@ -74,6 +74,10 @@ def evaluate_documented_scandir_delta(case_id: str, *,
         "source_id": capsule["source_id"],
         "pinned_source_tag": capsule["source_tag"],
         "documented_change": DOCUMENTED_CHANGE,
+        "fd_path_supported_by_platform": "UNIX_ONLY_BY_OFFICIAL_API",
+        "observed_ci_linux_python315_exception": "OSError_EBADF",
+        "observed_ci_windows_python315_exception": "TypeError",
+        "ci_behaviors_are_not_customer_runtime_proof": True,
         "older_official_document": SOURCE_OLD,
         "newer_official_document": SOURCE_NEW,
         "documentation_observation_date": "2026-11-27",
