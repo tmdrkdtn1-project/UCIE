@@ -27,8 +27,25 @@ def sample(source_id: str, raw: bytes, *, tag: str | None = None):
     source = book["source_evidence"]
     anchor = chain.BASELINE_ANCHORS[source_id]
     tag = tag or source["source_tag"]
-    obj_sha = (anchor["tag_object_sha1"]
-               if tag == source["source_tag"] else "f" * 40)
+    old_tag = tag == source["source_tag"]
+    obj_sha = anchor["tag_object_sha1"] if old_tag else "f" * 40
+    commit_sha = anchor["commit_sha1"] if old_tag else "c" * 40
+    tree_sha = anchor["tree_sha1"] if old_tag else "d" * 40
+    intermediates = (chain.BASELINE_SUBTREES[source_id] if old_tag else
+                     tuple(hex(index + 10)[2:] * 40
+                           for index in range(len(source["source_file"].split("/")) - 1)))
+    parts = source["source_file"].split("/")
+    tree_ids = [tree_sha, *intermediates]
+    entry_ids = [*intermediates, blob_digest(raw)]
+    tree_steps = []
+    for index, name in enumerate(parts):
+        last = index == len(parts) - 1
+        tree_steps.append({
+            "tree_sha1": tree_ids[index], "name": name,
+            "entry_type": "blob" if last else "tree",
+            "entry_sha1": entry_ids[index],
+            "mode": "100644" if last else "040000",
+        })
     return {
         "repository": source["publisher"],
         "tag": tag,
@@ -41,14 +58,15 @@ def sample(source_id: str, raw: bytes, *, tag: str | None = None):
             "sha1": obj_sha,
             "tag": tag,
             "target_type": "commit",
-            "target_sha1": anchor["commit_sha1"],
+            "target_sha1": commit_sha,
             "verification_verified": source_id == GIT,
             "verification_reason": "valid" if source_id == GIT else "unsigned",
         },
         "commit": {
-            "sha1": anchor["commit_sha1"],
-            "tree_sha1": anchor["tree_sha1"],
+            "sha1": commit_sha,
+            "tree_sha1": tree_sha,
         },
+        "tree_path": tree_steps,
         "document": {
             "path": source["source_file"], "blob_sha1": blob_digest(raw),
         },
@@ -179,6 +197,42 @@ class B3TagChainTests(unittest.TestCase):
             forged[path[0]][path[1]] = value
             with self.subTest(path=path), self.assertRaises(chain.TagChainError):
                 chain.reconcile_tagged_source_chain(PY, forged, raw)
+
+    def test_tree_path_interior_gap_wrong_mode_or_name_are_refused(self):
+        raw = b"UCIE_SOURCE_TREE_NEGATIVE_CONTROL"
+        packet = sample(PY, raw)
+        forged_versions = []
+        forged = deepcopy(packet)
+        forged["tree_path"][1]["tree_sha1"] = "f" * 40
+        forged_versions.append(forged)
+        forged = deepcopy(packet)
+        forged["tree_path"][0]["name"] = "Documents"
+        forged_versions.append(forged)
+        forged = deepcopy(packet)
+        forged["tree_path"][2]["mode"] = "120000"
+        forged_versions.append(forged)
+        forged = deepcopy(packet)
+        forged["tree_path"][0]["entry_type"] = "blob"
+        forged_versions.append(forged)
+        forged = deepcopy(packet)
+        forged["tree_path"] = forged["tree_path"][:-1]
+        forged_versions.append(forged)
+        forged = deepcopy(packet)
+        forged["tree_path"][1]["unexpected"] = "spoof"
+        forged_versions.append(forged)
+        for item in forged_versions:
+            with self.subTest(path=item["tree_path"]):
+                with self.assertRaises(chain.TagChainError):
+                    chain.reconcile_tagged_source_chain(PY, item, raw)
+
+    def test_provider_tree_metadata_not_mislabeled_cryptographic_proof(self):
+        raw = b"UCIE_SYNTHETIC_SOURCE_BLOB"
+        item = sample(GIT, raw, tag="v2.52.0")
+        out = chain.reconcile_tagged_source_chain(GIT, item, raw)
+        self.assertEqual(out["tree_path_segments_checked"], 2)
+        self.assertTrue(out["tree_path_provider_metadata_internally_consistent"])
+        self.assertFalse(out["raw_git_tree_object_bytes_independently_verified"])
+        self.assertFalse(out["official_source_origin_independently_authenticated"])
 
     def test_new_tag_cannot_reuse_old_immutable_annotated_tag(self):
         raw = b"UCIE authored no new tag"
