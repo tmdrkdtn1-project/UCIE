@@ -1,0 +1,61 @@
+name: UCIE B4 exact Windows 3.15.2 Git for Windows 2.56.1 native review
+
+# One explicitly labeled UCIE-only stacked Draft PR. No push/merge schedule.
+on:
+  pull_request:
+    types: [labeled]
+    branches:
+      - feature/ucie-v2-b4-exact-native-version-trial-20261129
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ucie-b4-exact-windows-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+  cancel-in-progress: false
+
+jobs:
+  exact-windows-native:
+    if: >-
+      github.event.action == 'labeled' &&
+      github.event.label.name == 'ucie-native-windows-trial' &&
+      github.event.pull_request.draft &&
+      github.head_ref == 'feature/ucie-v2-b4-windows-exact-native-review-20261129'
+    name: Windows 2025 exact CPython 3.15.2 + Git for Windows 2.56.1.windows.1
+    runs-on: windows-2025
+    timeout-minutes: 9
+    steps:
+      - name: Checkout exact UCIE PR source only; no persistent token
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Setup exact CPython 3.15.2, not broad Python 3.15
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.15.2'
+          check-latest: false
+      - name: Verify PR source head and tested merge Git trees match
+        shell: pwsh
+        env:
+          UCIE_EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $actualTree = (git rev-parse 'HEAD^{tree}').Trim()
+          if ($LASTEXITCODE -ne 0) { throw "CI_TREE_READ_FAILED" }
+          $ref = $env:UCIE_EXPECTED_HEAD + '^{tree}'
+          $expectedTree = (git rev-parse $ref).Trim()
+          if ($LASTEXITCODE -ne 0 -or $actualTree -ne $expectedTree) {
+            throw "UCIE_SOURCE_TREE_MISMATCH_HOLD"
+          }
+          Write-Host "UCIE_WINDOWS_NATIVE_SOURCE_TREE_SHA=$actualTree"
+      - name: Execute UCIE authored disposable exact Windows fixture
+        shell: pwsh
+        env:
+          PYTHONPATH: src
+          PYTHONDONTWRITEBYTECODE: '1'
+          UCIE_B4_WINDOWS_EXACT_CI_ONLY: '1'
+        run: |
+          python -B -m ucie_miner.b4_exact_windows_native_review_v01 --run-native
+          if ($LASTEXITCODE -ne 0) {
+            throw "UCIE_WINDOWS_EXACT_NATIVE_REVIEW_HOLD"
+          }
