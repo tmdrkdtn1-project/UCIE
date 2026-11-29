@@ -55,6 +55,23 @@ class UCIEPortableC1RuntimeClosureTests(unittest.TestCase):
         self.assertIn("cryptography", item["external_import_roots"])
         self.assertNotIn("ucie_miner.extra", item["missing_first_party_imports"])
 
+    def test_exact_first_party_module_ceiling_rejects_next_source(self):
+        # The B3/B5 review module consumes exactly one previously available
+        # slot. Do not disable or silently stretch the C1 source-scan cap.
+        indexed = closure._src_index(self.root)
+        self.assertLess(len(indexed), closure.MAX_SOURCE_FILES)
+        folder = self.root / "src" / "ucie_miner"
+        for number in range(closure.MAX_SOURCE_FILES - len(indexed)):
+            (folder / ("ucie_cap_probe_%03d.py" % number)).write_text(
+                "# first-party synthetic boundary fixture\n", encoding="utf-8")
+        at_limit = closure._src_index(self.root)
+        self.assertEqual(len(at_limit), closure.MAX_SOURCE_FILES)
+        (folder / "ucie_cap_probe_overflow.py").write_text(
+            "# one extra module over strict limit\n", encoding="utf-8")
+        with self.assertRaisesRegex(closure.ClosurePreviewError,
+                                    "too many/duplicate modules"):
+            closure._src_index(self.root)
+
     def test_missing_internal_import_surfaces_without_go(self):
         node = self.root / "src" / "ucie_miner" / "local_v1_app_v01.py"
         node.write_text("from .missing_ucie_dependency import run\n",
