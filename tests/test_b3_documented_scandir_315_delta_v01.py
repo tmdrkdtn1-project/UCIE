@@ -69,14 +69,19 @@ class DocumentedScandirDeltaTests(unittest.TestCase):
                 evaluate_documented_scandir_delta(**kwargs)
 
     @unittest.skipUnless(sys.version_info >= (3, 15),
-                         "Runtime reproduction only for Python 3.15+ CI")
-    def test_native_python315_negative_fd_raises_ebadf(self):
-        # Read no directories: invalid sentinel is the entire test input.
-        # This is direct interpreter behavior only, not owner runtime proof.
-        with self.assertRaises(OSError) as caught:
-            with os.scandir(-1) as entries:
-                tuple(entries)
-        self.assertEqual(caught.exception.errno, errno.EBADF)
+                         "Native behavior observed on Python 3.15+ CI only")
+    def test_native_python315_negative_fd_is_platform_specific(self):
+        # Unix supports directory file descriptors; Windows rejects int path
+        # input entirely. Do not claim a universal EBADF exception type.
+        if os.scandir in os.supports_fd:
+            with self.assertRaises(OSError) as caught:
+                with os.scandir(-1) as entries:
+                    tuple(entries)
+            self.assertEqual(caught.exception.errno, errno.EBADF)
+        else:
+            with self.assertRaises(TypeError):
+                with os.scandir(-1) as entries:
+                    tuple(entries)
 
     def test_exact_receipt_deterministic_and_separate_rights(self):
         a = evaluate_documented_scandir_delta(
