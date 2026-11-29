@@ -23,6 +23,15 @@ PROJECT=UCIE ONLY | Draft PR 후보 | WORKROOM=UCIE통합개발방
 - `https://api.github.com/repos/git/git/git/commits/c44beea485f0f2feaf460e2ac87fdd5608d63cf0`
 - `Documentation/git-status.adoc` at exact commit.
 
+## 태그 커밋에서 문서까지의 중간 트리 엔트리
+
+기존 버전은 GitHub 공개 API `git/trees/<sha>`의 **비재귀적 경로 확인**으로 중간 SHA를 확인했다. 단순히 루트 트리 ID와 최종 문서 blob만 나열한 것이 아니다.
+
+- Python v3.15.0: root `9877a96876c985862e38d100d139e414dc447122` → `Doc` tree `6f52e8d54dba7ab92757fd27640d8b48802b3e47` → `library` tree `f274d0ea14ada4d37b7a9c3082704e5c6f5aa198` → `os.rst` blob `74419ee7f3588f1baec83c85b05716e6388719e3`.
+- Git v2.51.0: root `e9e5d10eabf9594442ebce05f25c7580234f2cf6` → `Documentation` tree `3e2ac4a6d62226460ff61a5ab97730302f1c4d45` → `git-status.adoc` blob `9a376886a5867a63d173d85162c57027f336f915`.
+
+검증기는 **공급자가 주장한 각 경로 엔트리/트리 SHA가 단계별로 연결되는지** 확인한다. 단, 원본 Git tree-object 바이너리까지 직접 받아서 그 SHA-1을 재계산하거나 독립 서명을 검증하는 것은 아니다. 결과에는 `raw_git_tree_object_bytes_independently_verified=false`를 명시한다. 공급자의 JSON/중간 경로 기록을 호출자가 조작할 수 있으므로 이 연결 일치는 독립적인 자료 진위 인증을 뜻하지 않는다.
+
 ## 실제 구현
 
 `src/ucie_miner/b3_tag_document_chain_review_v01.py`의
@@ -30,7 +39,7 @@ PROJECT=UCIE ONLY | Draft PR 후보 | WORKROOM=UCIE통합개발방
 
 검증 요소:
 1. 정확히 승인된 Python/Git `doc:` 소스 두 개, 기존 SkillBook의 `source_id`/publisher/path/tag/문서 SHA.
-2. Annotated tag ref → tag object → commit → tree metadata의 SHA-1 형식과 연결 정합성.
+2. Annotated tag ref → tag object → commit → 루트 트리 → 각 하위 트리 → 최종 문서 blob까지의 SHA-1 형식, 경로/모드/타입과 연결 정합성. 공급자 메타데이터의 *구조적 대조*이며 raw tree-object SHA 독립 계산은 별도.
 3. 실제 원본 바이트에서 SHA-256과 Git blob SHA-1을 재계산하여 snapshot의 문서 blob과 일치하는지 확인. HTML 페이지/텍스트 일부나 파일 이름만으로 자료를 동일시하지 않음.
 4. 기존 태그의 tag/commit/tree/blob/원본 SHA가 이전 고정 핀과 모두 맞으면 `EXACT_OLD_TAG_CHAIN_AND_SOURCE_BYTES_MATCH_UNATTESTED`로 기록. 이것도 **독립 출처 인증이나 고객 배포 PASS 아님**.
 5. 기존 태그인데 내용/태그 객체/커밋/트리 중 하나라도 고정 핀과 다르면 `EXISTING_TAG_PIN_CONFLICT_HOLD`. 다른 문서 blob과 원본 바이트가 맞지 않으면 즉시 예외.
