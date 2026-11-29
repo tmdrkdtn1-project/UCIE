@@ -202,3 +202,84 @@ def render_b4_skillbook_markdown(book: dict,
     if len(rendered.encode("utf-8")) > 20000:
         raise B4SkillBookError("RENDER_SIZE_EXCEEDED")
     return rendered
+
+
+def build_source_linked_b4_skillbook() -> dict:
+    """Opt-in B1 capsule-linked draft revision; baseline draft stays unchanged.
+
+    First-party source-hash equality is not upstream authenticity, independent QA,
+    rights approval, production promotion, or an additional external trial.
+    """
+    # Local import prevents a module-level cycle: B1's existing capsule builder
+    # imports the baseline B4 book to compose its separately reviewed journey.
+    from .b1_b4_skillbook_capsule_link_v01 import build_pinned_b1_capsules
+
+    baseline = build_b4_skillbook()
+    capsules = build_pinned_b1_capsules()
+    provenance = baseline["source_provenance"]
+    if (type(capsules) is not tuple or len(capsules) != 2
+            or type(provenance) is not list or len(provenance) != 2
+            or baseline["capsule_ids"] != []
+            or baseline["capsule_link_status"] != "NOT_AVAILABLE_DO_NOT_INVENT"
+            or baseline["released"] is not False
+            or baseline["export_allowed"] is not False
+            or baseline["rights_approved"] is not False
+            or baseline["independent_qa_verified"] is not False
+            or len({c["source_id"] for c in capsules}) != 2
+            or len({c["capsule_id"] for c in capsules}) != 2):
+        raise B4SkillBookError("B1_B4_SOURCE_LINK_BASELINE_DRIFT")
+
+    by_source = {p["source_id"]: p for p in provenance}
+    if set(by_source) != {"doc:python/cpython", "doc:git/git"}:
+        raise B4SkillBookError("B4_UNAPPROVED_OR_DUPLICATED_SOURCE")
+    lineage = []
+    for cap in capsules:
+        parent = by_source.get(cap.get("source_id"))
+        if (type(parent) is not dict
+                or parent.get("tag") != cap.get("source_tag")
+                or parent.get("sha256") != cap.get("source_document_sha256")
+                or cap.get("parent_principle_sha256") !=
+                   baseline["parent_principle_sha256"]
+                or cap.get("case_id") != {
+                    "doc:python/cpython": "UCIE-SKILLBOOK-PY-SCANDIR-001",
+                    "doc:git/git": "UCIE-SKILLBOOK-GIT-PORCELAIN-002",
+                }[cap["source_id"]]
+                or type(cap.get("content_sha256")) is not str
+                or len(cap["content_sha256"]) != 64
+                or cap.get("capsule_id") !=
+                   "UCIE-B1-" + cap["content_sha256"][:24].upper()
+                or cap.get("rights_approved") is not False
+                or cap.get("export_allowed") is not False
+                or cap.get("independent_qa_verified") is not False):
+            raise B4SkillBookError("B1_CAPSULE_OR_B4_ORIGIN_MISMATCH")
+        lineage.append({
+            "case_id": cap["case_id"],
+            "capsule_id": cap["capsule_id"],
+            "capsule_sha256": cap["content_sha256"],
+            "source_id": cap["source_id"],
+            "document_tag": cap["source_tag"],
+            "document_sha256": cap["source_document_sha256"],
+        })
+    lineage.sort(key=lambda row: row["source_id"])
+    # A new content-addressed revision, not a mutation or rehash of 0.1.0.
+    draft = {key: value for key, value in baseline.items()
+             if key != "content_sha256"}
+    draft["version"] = "0.1.1-source-linked-draft"
+    draft["parent_draft_sha256"] = baseline["content_sha256"]
+    draft["capsule_ids"] = [row["capsule_id"] for row in lineage]
+    draft["capsule_lineage"] = lineage
+    draft["capsule_link_status"] = "FIRST_PARTY_EXACT_SOURCE_PIN_LINKED_REVIEW_ONLY"
+    draft["revision_history"] = baseline["revision_history"] + [{
+        "version": draft["version"],
+        "previous_version": baseline["version"],
+        "reason": "B1_CAPSULE_DOCUMENT_PIN_LINKED_NO_APPROVAL",
+        "approved": False,
+    }]
+    if (draft["machine_contract"]["export_allowed"] is not False
+            or draft["machine_contract"]["rights_approved"] is not False
+            or draft["machine_contract"]["released"] is not False
+            or draft["test_receipts"] != []):
+        raise B4SkillBookError("LINKED_DRAFT_APPROVAL_OR_RECEIPT_DRIFT")
+    if len(_canonical(draft)) > 28672:
+        raise B4SkillBookError("LINKED_DRAFT_SIZE_BUDGET_EXCEEDED")
+    return {**draft, "content_sha256": sha256(_canonical(draft)).hexdigest()}

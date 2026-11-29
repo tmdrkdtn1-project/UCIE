@@ -14,7 +14,9 @@ from urllib.parse import parse_qs, urlsplit
 from .b1_b4_skillbook_capsule_link_v01 import (
     build_pinned_b1_capsules, build_b4_capsule_journey,
 )
-from .b4_skillbook_draft_v01 import build_b4_skillbook
+from .b4_skillbook_draft_v01 import (
+    build_b4_skillbook, build_source_linked_b4_skillbook,
+)
 from .b4_transfer_boundary_v01 import evaluate_transfer_case
 from .b4_revision_impact_v01 import propose_affected_retests
 from .local_v1_priority_v01 import require_local_work
@@ -217,6 +219,20 @@ def render_v2_explorer(case_id: str | None = None, *, review: str = "supported")
             or book["export_allowed"] is not False
             or book["released"] is not False):
         raise V2ExplorerError("B4_SOURCE_OR_DIRECT_CAPSULE_STATUS_DRIFT")
+    linked_book = build_source_linked_b4_skillbook()
+    linked_matches = [row for row in linked_book["capsule_lineage"]
+                      if row["source_id"] == selected["source_id"]]
+    if (len(linked_matches) != 1
+            or linked_matches[0]["capsule_id"] != selected["capsule_id"]
+            or linked_matches[0]["capsule_sha256"] != selected["content_sha256"]
+            or linked_matches[0]["document_sha256"] !=
+               selected["source_document_sha256"]
+            or linked_book["parent_draft_sha256"] != book["content_sha256"]
+            or linked_book["capsule_link_status"] !=
+               "FIRST_PARTY_EXACT_SOURCE_PIN_LINKED_REVIEW_ONLY"
+            or linked_book["rights_approved"] is not False
+            or linked_book["export_allowed"] is not False):
+        raise V2ExplorerError("B4_LINKED_REVISION_SOURCE_OR_CAPSULE_DRIFT")
     name, detail = LABELS[selected["source_id"]]
     steps = [
         ("01", "기존 SkillBook 사례", selected["case_id"]),
@@ -251,8 +267,13 @@ def render_v2_explorer(case_id: str | None = None, *, review: str = "supported")
         '<p><a href="' + _e(selected["official_url"]) +
         '" rel="noopener noreferrer" target="_blank">공식 공개 문서 열기</a></p></section>'
         '<section class="panel"><h2>B4 · 재사용 원리 SkillBook</h2>'
-        '<p>이 화면에서 동일 출처를 대조했지만 SkillBook 초안 자체의 '
-        'Capsule 직접 결속은 아직 미완료입니다. 승인된 재사용 패키지가 아닙니다.</p>'
+        '<p>기존 0.1.0 초안의 Capsule 직접 결속은 미완료였습니다. '
+        '승인된 재사용 패키지가 아닙니다.</p>'
+        '<p>새 읽기 전용 0.1.1 개정 후보에는 B1 Capsule 2건의 정확한 '
+        '출처·태그·해시 연결이 포함됐습니다. '
+        '이 사실은 외부 원본 인증·독립 QA·권리 승인이나 제품 배포 허가가 아닙니다.</p>'
+        '<p class="mono">연결 개정 후보 SHA-256: ' +
+        _e(linked_book["content_sha256"]) + '</p>'
         '<p>다른 기술로 일반화하기 전에는 권한, 입력 크기, 실패 시 중단 조건, '
         '출력 정보 노출 범위를 각각 확인해야 합니다.</p>' +
         chapters + '</section>'
