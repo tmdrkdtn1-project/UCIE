@@ -118,6 +118,11 @@ def plan_pinned_impact_chain(changes: list[dict] | None = None) -> dict:
                     "observed_tag", "independently_verified"
                 }):
             raise ImpactChainError("INVALID_SOURCE_REPORT_SHAPE")
+        if (type(change["source_id"]) is not str
+                or type(change["expected_sha256"]) is not str
+                or type(change["observed_sha256"]) is not str
+                or type(change["observed_tag"]) is not str):
+            raise ImpactChainError("UNTRUSTED_SOURCE_REPORT_TYPE")
         if change["independently_verified"] is not False:
             raise ImpactChainError("SELF_ASSERTED_VERIFICATION_REFUSED")
     linked, book, hyp, study = _linked_baseline()
