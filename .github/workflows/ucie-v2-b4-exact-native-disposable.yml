@@ -1,0 +1,52 @@
+name: UCIE V2 B4 exact-version native disposable trial
+
+# Explicitly opt-in with one issue label. No push, merge or deployment hook.
+on:
+  pull_request:
+    types: [labeled]
+    branches:
+      - feature/ucie-v2-b4-full-source-byte-pin-review-20261129
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ucie-v2-b4-native-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+  cancel-in-progress: false
+
+jobs:
+  exact-native-pair:
+    if: >-
+      github.event.action == 'labeled' &&
+      github.event.label.name == 'ucie-native-version-trial' &&
+      github.event.pull_request.draft &&
+      github.head_ref == 'feature/ucie-v2-b4-exact-native-version-trial-20261129'
+    name: CPython 3.15.2 + Git 2.56.1 first-party disposable native review
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Only first-party UCIE checkout; do not retain credentials
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Set exact installed CPython patch version in ephemeral runner
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.15.2'
+          check-latest: false
+      - name: Verify checked-out source tree against immutable pull-request HEAD
+        env:
+          UCIE_EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual_tree="$(git rev-parse HEAD^{tree})"
+          expected_tree="$(git rev-parse "$UCIE_EXPECTED_HEAD^{tree}")"
+          test "$actual_tree" = "$expected_tree"
+          echo "UCIE_NATIVE_SOURCE_TREE_SHA=$actual_tree"
+      - name: Exact native version-gated real first-party disposable trials
+        env:
+          PYTHONPATH: src
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python -B -m ucie_miner.b4_exact_native_version_trial_v01 --run-native
