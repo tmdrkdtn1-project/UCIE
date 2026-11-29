@@ -37,6 +37,18 @@ BASELINE_ANCHORS = {
 }
 
 
+# Intermediate provider-reported nonrecursive tree entries at the *old*
+# pinned commit (Python Doc/library; Git Documentation). They prevent a
+# mutable document-path claim from silently replacing old subtrees.
+BASELINE_SUBTREES = {
+    "doc:python/cpython": (
+        "6f52e8d54dba7ab92757fd27640d8b48802b3e47",
+        "f274d0ea14ada4d37b7a9c3082704e5c6f5aa198",
+    ),
+    "doc:git/git": ("3e2ac4a6d62226460ff61a5ab97730302f1c4d45",),
+}
+
+
 class TagChainError(ValueError):
     """Untrusted official-source metadata or a broken relationship."""
 
@@ -79,7 +91,7 @@ def reconcile_tagged_source_chain(
         raise TagChainError("SOURCE_PUBLISHER_PIN_DRIFT")
     anchor = BASELINE_ANCHORS[source_id]
     _strict(snapshot, ("repository", "tag", "tag_ref",
-                       "annotated_tag", "commit", "document"),
+                       "annotated_tag", "commit", "tree_path", "document"),
             "SOURCE_CHAIN")
     _strict(snapshot["tag_ref"], ("ref", "object_type", "object_sha1"),
             "TAG_REF")
@@ -115,6 +127,33 @@ def reconcile_tagged_source_chain(
             or (annotated["verification_verified"] is True) !=
                (annotated["verification_reason"] == "valid")):
         raise TagChainError("UNTRUSTED_TAG_COMMIT_OR_SOURCE_CHAIN")
+    # Check each path component against a provider-reported nonrecursive
+    # Git tree object. This is structural consistency of UNTRUSTED metadata;
+    # no raw tree objects or independent provider signatures are verified.
+    parts = src["source_file"].split("/")
+    steps = snapshot["tree_path"]
+    if (type(steps) is not list or len(steps) != len(parts)
+            or not 2 <= len(steps) <= 5):
+        raise TagChainError("MISSING_OR_EXTRA_TREE_PATH_PROOF")
+    current_tree = commit["tree_sha1"]
+    intermediate = []
+    for index, (name, step) in enumerate(zip(parts, steps)):
+        _strict(step, ("tree_sha1", "name", "entry_type",
+                       "entry_sha1", "mode"), "TREE_PATH_STEP")
+        last = index == len(parts) - 1
+        required_type = "blob" if last else "tree"
+        required_mode = "100644" if last else "040000"
+        if (step["tree_sha1"] != current_tree
+                or step["name"] != name
+                or step["entry_type"] != required_type
+                or step["mode"] != required_mode
+                or not _sha40(step["entry_sha1"])):
+            raise TagChainError("DISCONNECTED_GIT_TREE_DOCUMENT_PATH")
+        current_tree = step["entry_sha1"]
+        if not last:
+            intermediate.append(current_tree)
+    if current_tree != document["blob_sha1"]:
+        raise TagChainError("TREE_FINAL_ENTRY_DOES_NOT_MATCH_DOCUMENT")
     raw_sha256 = sha256(document_raw).hexdigest()
     raw_git_blob = sha1(
         b"blob " + str(len(document_raw)).encode("ascii") +
@@ -132,6 +171,7 @@ def reconcile_tagged_source_chain(
             commit["tree_sha1"] == anchor["tree_sha1"],
             raw_git_blob == src["source_document_git_blob_sha1"],
             raw_sha256 == src["source_document_sha256"],
+            tuple(intermediate) == BASELINE_SUBTREES[source_id],
         ))
     )
     if not baseline_tag and annotated["sha1"] == anchor["tag_object_sha1"]:
@@ -174,6 +214,9 @@ def reconcile_tagged_source_chain(
         "source_git_blob_sha1": raw_git_blob,
         "source_raw_sha256": raw_sha256,
         "source_byte_count": len(document_raw),
+        "tree_path_segments_checked": len(steps),
+        "tree_path_provider_metadata_internally_consistent": True,
+        "raw_git_tree_object_bytes_independently_verified": False,
         "old_baseline_pins_match": baseline_tag and pin_match,
         "provider_signature_check_reported_valid":
             annotated["verification_verified"],
