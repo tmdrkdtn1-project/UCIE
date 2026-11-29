@@ -52,6 +52,13 @@ def build_fixed_b5_task_packet(
             or set(ARM_LABELS) != set(ARMS)
             or set(TITLES) != set(TASK_PROMPTS) != set(CHOICE_LABELS) != set(OPTIONS)):
         raise B5PacketError("B5_SOURCES_OR_BASELINE_STATUS_DRIFT")
+    for item in tasks:
+        fixed_case = item["case_id"]
+        if (item["choices"] != list(OPTIONS[fixed_case])
+                or len(CHOICE_LABELS[fixed_case]) != len(OPTIONS[fixed_case])
+                or len(item["source_document_sha256"]) != 64
+                or not item["capsule_id"] or not item["source_tag"]):
+            raise B5PacketError("B5_TASK_OR_CAPSULE_DRIFT")
     task = next(t for t in tasks if t["case_id"] == case_id)
     expected = OPTIONS[case_id]
     if (task["choices"] != list(expected)
