@@ -123,9 +123,9 @@ class B5OwnerReviewPreviewTests(unittest.TestCase):
         with ThreadingHTTPServer((HOST, 0), OwnerReviewHandler) as server:
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
-            self.addCleanup(server.shutdown)
             port = server.server_port
-            with HTTPConnection(HOST, port, timeout=5) as conn:
+            conn = HTTPConnection(HOST, port, timeout=5)
+            try:
                 conn.request("GET", ROUTE)
                 res = conn.getresponse()
                 body = res.read().decode("utf-8")
@@ -143,6 +143,8 @@ class B5OwnerReviewPreviewTests(unittest.TestCase):
                 denied = conn.getresponse()
                 denied.read()
                 self.assertEqual(denied.status, 403)
+            finally:
+                conn.close()
             server.shutdown()
             thread.join(timeout=5)
 
