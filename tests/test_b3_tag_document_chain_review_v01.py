@@ -156,6 +156,14 @@ class B3TagChainTests(unittest.TestCase):
         raw = b"UCIE synthetic actual bytes"
         packet = sample(PY, raw)
         packet["document"]["blob_sha1"] = "a" * 40
+        # First independent gate: the tree's last entry is not the
+        # claimed document SHA. Reject before touching the raw-byte test.
+        with self.assertRaisesRegex(chain.TagChainError,
+                                    "TREE_FINAL_ENTRY_DOES_NOT_MATCH"):
+            chain.reconcile_tagged_source_chain(PY, packet, raw)
+        # Second gate: a coordinated forged metadata packet has a
+        # self-consistent final tree edge but disagrees with real bytes.
+        packet["tree_path"][-1]["entry_sha1"] = "a" * 40
         with self.assertRaisesRegex(chain.TagChainError,
                                     "DOCUMENT_BYTES_DO_NOT_MATCH"):
             chain.reconcile_tagged_source_chain(PY, packet, raw)
