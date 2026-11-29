@@ -74,6 +74,25 @@ class TestUCIEV2Explorer(unittest.TestCase):
                 ):
                     render_v2_explorer(cap["case_id"])
 
+    def test_linked_draft_rejects_cross_source_case_identity(self):
+        from copy import deepcopy
+        from unittest.mock import patch
+        from ucie_miner import b1_b4_skillbook_capsule_link_v01 as capsule_module
+        from ucie_miner.b4_skillbook_draft_v01 import (
+            B4SkillBookError, build_source_linked_b4_skillbook,
+        )
+        originals = capsule_module.build_pinned_b1_capsules()
+        forged = [deepcopy(cap) for cap in originals]
+        forged[0]["case_id"], forged[1]["case_id"] = (
+            forged[1]["case_id"], forged[0]["case_id"])
+        with patch(
+            "ucie_miner.b1_b4_skillbook_capsule_link_v01.build_pinned_b1_capsules",
+            return_value=tuple(forged),
+        ), self.assertRaisesRegex(
+            B4SkillBookError, "B1_CAPSULE_OR_B4_ORIGIN_MISMATCH",
+        ):
+            build_source_linked_b4_skillbook()
+
     def test_opt_in_direct_capsule_draft_revision_source_bound(self):
         from ucie_miner.b4_skillbook_draft_v01 import (
             build_b4_skillbook, build_source_linked_b4_skillbook,
