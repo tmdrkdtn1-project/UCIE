@@ -132,6 +132,10 @@ def reconcile_tagged_source_chain(
             raw_sha256 == src["source_document_sha256"],
         ))
     )
+    if not baseline_tag and annotated["sha1"] == anchor["tag_object_sha1"]:
+        # An annotated tag object embeds its name. A claimed different tag
+        # cannot reuse the exact immutable annotated tag object unchanged.
+        raise TagChainError("NEW_TAG_REUSED_OLD_ANNOTATED_OBJECT")
     if baseline_tag:
         state = ("EXACT_OLD_TAG_CHAIN_AND_SOURCE_BYTES_MATCH_UNATTESTED"
                  if pin_match else "EXISTING_TAG_PIN_CONFLICT_HOLD")
