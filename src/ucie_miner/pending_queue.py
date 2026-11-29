@@ -20,6 +20,7 @@ import argparse
 import json
 import sqlite3
 import tempfile
+import time
 
 SCHEMA = "UCIE_INTERNAL_NONBLOCKING_PENDING_QUEUE_V1"
 DB_NAME = "ucie_internal_pending_queue_v1.sqlite3"
@@ -49,6 +50,9 @@ REASONS = frozenset({
     "LEASE_EXPIRED",
 })
 STATUSES = ("PENDING", "RUNNING", "SUCCEEDED", "REVIEW_REQUIRED")
+# Only for a read-only status snapshot racing concurrent P10 worker commits.
+# Finite attempts; never retry a write, unknown SQLite error or bad schema.
+READ_SNAPSHOT_RETRY_DELAYS = (0.05, 0.10, 0.20, 0.40)
 
 
 class PendingQueueError(ValueError):
@@ -341,6 +345,13 @@ def finish_job(root: Path, *, job_id: int, lease_token: str,
     }
 
 
+def _is_transient_reader_lock(exc: sqlite3.OperationalError) -> bool:
+    """Retry only SQLite BUSY/LOCKED, including their extended result codes."""
+    code = getattr(exc, "sqlite_errorcode", None)
+    return type(code) is int and (code & 0xFF) in (
+        sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
+
 def inspect_queue(root: Path, *, limit: int = 20) -> dict:
     """Metadata only. Never returns lease tokens, code or private payloads."""
     if type(limit) is not int or not 1 <= limit <= 100:
@@ -353,14 +364,25 @@ def inspect_queue(root: Path, *, limit: int = 20) -> dict:
             "jobs": [], "schedulers_changed": False,
         }
     # Read-only open does not change operating SQLite or create queue.
-    with closing(sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True,
-                                 timeout=0.25)) as db:
-        db.row_factory = sqlite3.Row
-        counts = {r["status"]: r["n"] for r in db.execute(
-            "SELECT status,COUNT(*) AS n FROM jobs GROUP BY status")}
-        details = db.execute(
-            "SELECT job_id,kind,status,attempts,max_attempts,due_at,last_reason "
-            "FROM jobs ORDER BY job_id LIMIT ?", (limit,)).fetchall()
+    # A worker may briefly hold a schema/commit lock even in WAL mode. Retry
+    # only a transient SQLite reader lock, always reopening from scratch.
+    for attempt in range(len(READ_SNAPSHOT_RETRY_DELAYS) + 1):
+        try:
+            with closing(sqlite3.connect(
+                    f"file:{path.as_posix()}?mode=ro", uri=True,
+                    timeout=0.25)) as db:
+                db.row_factory = sqlite3.Row
+                counts = {r["status"]: r["n"] for r in db.execute(
+                    "SELECT status,COUNT(*) AS n FROM jobs GROUP BY status")}
+                details = db.execute(
+                    "SELECT job_id,kind,status,attempts,max_attempts,due_at,last_reason "
+                    "FROM jobs ORDER BY job_id LIMIT ?", (limit,)).fetchall()
+            break
+        except sqlite3.OperationalError as exc:
+            if (attempt == len(READ_SNAPSHOT_RETRY_DELAYS)
+                    or not _is_transient_reader_lock(exc)):
+                raise
+            time.sleep(READ_SNAPSHOT_RETRY_DELAYS[attempt])
     return {
         "schema": SCHEMA, "status": "READ_ONLY_PENDING_QUEUE_SNAPSHOT",
         "counts": {x: counts.get(x, 0) for x in STATUSES},
