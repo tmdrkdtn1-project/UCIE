@@ -6,6 +6,7 @@ from pathlib import Path
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -202,6 +203,56 @@ class P10WorkerTests(unittest.TestCase):
         snapshot = q.inspect_queue(self.root)
         self.assertEqual(snapshot["counts"]["PENDING"], 1)
         self.assertEqual(snapshot["counts"]["SUCCEEDED"], 1)
+
+    def test_queue_snapshot_retries_only_transient_sqlite_reader_lock(self):
+        self.init()
+        original_connect = q.sqlite3.connect
+        calls = [0]
+        def two_busy_then_success(*args, **kwargs):
+            calls[0] += 1
+            if calls[0] <= 2:
+                err = sqlite3.OperationalError("database is locked")
+                err.sqlite_errorcode = sqlite3.SQLITE_BUSY
+                raise err
+            return original_connect(*args, **kwargs)
+        with patch.object(q.sqlite3, "connect", side_effect=two_busy_then_success), (
+                patch.object(q.time, "sleep", return_value=None)) as delay:
+            snapshot = q.inspect_queue(self.root)
+        self.assertEqual(snapshot["status"], "READ_ONLY_PENDING_QUEUE_SNAPSHOT")
+        self.assertEqual(calls[0], 3)
+        self.assertEqual(delay.call_count, 2)
+        self.assertEqual(snapshot["lease_tokens_exported"], 0)
+
+    def test_queue_snapshot_lock_retry_is_finite_and_does_not_mask_error(self):
+        self.init()
+        path = self.root / "runtime" / q.DB_NAME
+        original_db = path.read_bytes()
+        calls = [0]
+        def always_busy(*_args, **_kwargs):
+            calls[0] += 1
+            err = sqlite3.OperationalError("database is locked")
+            err.sqlite_errorcode = sqlite3.SQLITE_BUSY
+            raise err
+        with patch.object(q.sqlite3, "connect", side_effect=always_busy), (
+                patch.object(q.time, "sleep", return_value=None)) as delay:
+            with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                q.inspect_queue(self.root)
+        self.assertEqual(calls[0], len(q.READ_SNAPSHOT_RETRY_DELAYS) + 1)
+        self.assertEqual(delay.call_count, len(q.READ_SNAPSHOT_RETRY_DELAYS))
+        self.assertEqual(path.read_bytes(), original_db)
+
+    def test_queue_snapshot_never_retries_nonlock_database_error(self):
+        self.init()
+        calls = [0]
+        def invalid_schema(*_args, **_kwargs):
+            calls[0] += 1
+            raise sqlite3.OperationalError("no such table: jobs")
+        with patch.object(q.sqlite3, "connect", side_effect=invalid_schema), (
+                patch.object(q.time, "sleep", return_value=None)) as delay:
+            with self.assertRaisesRegex(sqlite3.OperationalError, "no such table"):
+                q.inspect_queue(self.root)
+        self.assertEqual(calls[0], 1)
+        delay.assert_not_called()
 
     def test_real_dispatcher_async_spawns_without_waiting_for_child_results(self):
         self.init()
