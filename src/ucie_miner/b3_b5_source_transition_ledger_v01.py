@@ -138,10 +138,10 @@ def _validate_event(event: dict) -> None:
             or type(event["synthetic_probes_requested"]) is not bool
             or type(event["failed_probe_ids"]) is not list
             or len(event["failed_probe_ids"]) > 20
-            or len(set(event["failed_probe_ids"])) != len(event["failed_probe_ids"])
             or any(type(x) is not str
                    or re.fullmatch(r"[A-Z0-9_]{1,80}", x) is None
                    for x in event["failed_probe_ids"])
+            or len(set(event["failed_probe_ids"])) != len(event["failed_probe_ids"])
             or event["cycle_receipt_sha256"] is not None and (
                 type(event["cycle_receipt_sha256"]) is not str
                 or HEX64.fullmatch(event["cycle_receipt_sha256"]) is None)
