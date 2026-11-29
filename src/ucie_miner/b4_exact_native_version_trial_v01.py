@@ -102,8 +102,10 @@ def _native_git_probes(executable: str, scratch: Path,
         "commit", "--no-verify", "--no-gpg-sign", "-q", "-m", "fixture",
     ), cwd=repo, environment=environment)
     original.rename(renamed)
-    (repo / "untracked.txt").write_bytes(b"UCIE_DISPOSABLE_UNTRACKED\n")
     _git_call(executable, ("add", "-A"), cwd=repo, environment=environment)
+    # Create the untracked file AFTER staging the rename so actual Git
+    # emits one R and one ?? record, never an accidentally staged A record.
+    (repo / "untracked.txt").write_bytes(b"UCIE_DISPOSABLE_UNTRACKED\n")
     raw = _git_call(
         executable, ("-c", "status.renames=true", "status",
                      "--porcelain=v1", "-z", "--untracked-files=all"),
