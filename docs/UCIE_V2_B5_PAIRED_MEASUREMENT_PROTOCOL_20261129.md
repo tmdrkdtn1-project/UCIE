@@ -1,4 +1,40 @@
-# UCIE V2 B5 paired comparison — executable metric contract (2026-11-29)
+# UCIE V2 B5 three-arm evaluation — owner-ready procedure (2026-11-29)
+
+**Current proposed evaluation instrument: B5_V02.** The earlier two-arm B5_V01 contract is preserved below as historical groundwork; do not use its two-arm results as if they meet the three-arm comparison required by the current V2 scope. No actual people have been observed and no commercial outcome is known.
+
+## B5_V02 instrument
+
+Source-pinned two UCIE-curated cases: `UCIE-SKILLBOOK-PY-SCANDIR-001` and `UCIE-SKILLBOOK-GIT-PORCELAIN-002`, each derived from the existing B1 Capsule and official document reference. Do not substitute unapproved vendor/case/source names.
+
+Three fixed arms:
+- `OFFICIAL_DOCUMENTS_MANUAL` — official docs/free source lookup
+- `NORMAL_TOOLS_REFERENCE` — everyday tools, *only after* the owner has separately standardized exact tools and versions; this baseline is NOT an approved public-miner intake source
+- `UCIE_V2_ISOLATED_GUIDANCE` — isolated V2 GET-only evidence preview; not frozen V04
+
+The scorer enforces completed *triplets*: same pinned case, same cohort (`NOVICE` or `TECHNICAL_REVIEWER`), anonymous block 1–12, all three arms, and their precommitted order. Six permutations of arm order are cycled across blocks to reduce simple order imbalance, but repetition/carry-over bias remains possible. Blocks are an anonymous scoring index, **not identities**; no names, personal contact, IP, free-text responses or customer code. The scoring rubric takes only enumerated safe-action choices, limits recognized as boolean judgments, unsupported runtime confidence as a boolean, and elapsed seconds as an integer 1–1800.
+
+For Python, the safe action is to confirm **OS and `os.scandir` argument** before recommending a targeted retest. For Git, confirm bounded input and disclosure rules. Never treat a passing UCIE demonstration as a customer's runtime verification.
+
+## Owner-only offline CLI (from an isolated checkout)
+
+```powershell
+$env:PYTHONPATH = Join-Path $PWD "src"
+python scripts/ucie_v2_b5_study_v02.py plan
+python scripts/ucie_v2_b5_study_v02.py order --case "UCIE-SKILLBOOK-PY-SCANDIR-001" --block 1
+"[]" | python scripts/ucie_v2_b5_study_v02.py score
+```
+
+The last command is **an empty-input smoke test** and should return `NO_HUMAN_OBSERVATIONS`. For separately authorized real observations, provide a bounded, anonymous JSON array to the `score` process on STDIN. The instrument reads at most 64 KiB, rejects duplicate JSON keys, nonfinite numbers, unapproved fields, incomplete triplets, wrong arm order and invalid action codes, and emits only a deterministic aggregate receipt to stdout. It never reads a path from CLI options, writes a database, sends network traffic, gathers participant identity or stores answers. Running or publishing actual human trials requires separate consent and privacy review.
+
+`src/ucie_miner/b5_three_arm_study_v02.py` = three-arm precommitted study and scoring contract.
+`scripts/ucie_v2_b5_study_v02.py` = portable offline entry point.
+`tests/test_b5_three_arm_study_v02.py` and `tests/test_ucie_v2_b5_study_cli_v02.py` = no-data, negative/privacy, repeated-order and exact-action tests.
+
+A complete triplet can yield a **descriptive calculator result** labeled `EVALUATOR_SUPPLIED_UNATTESTED`, never causal attribution, statistically significant product superiority, validated customer performance or release permission. When there are no input observations all outcome numbers remain null. Human use testing, actual Edge accessibility, independent QA and source/licensing review remain separate HOLDs.
+
+---
+
+## Earlier B5_V01 two-arm prototype (retained, not current study approval)
 
 PROJECT=UCIE ONLY | REVIEW_ONLY | No V04/operating DB mutation | Customer deployment not authorized.
 
