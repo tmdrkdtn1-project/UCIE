@@ -28,3 +28,11 @@ For a confirmed, explicitly authorized program needing current-directory enumera
 No customer code, private files, local original worktree, actual Python 3.14/3.15 execution on owner PC, official commit SHA verification, rights/license clearance, independent QA, package publication, V04 route change, automatic retest scheduler or DB write. `documentation_delta_observed=True` indicates the official *textual note*, not authenticated immutable original bytes or a newly fetched 3.15 patch.
 
 Targeted offline tests check positive/negative, source isolation, unknown, invalid versions, deterministic proposal digest and false-approval prevention. User-visible preview adoption is separately reviewed; do not claim real browser QA.
+
+## Platform-specific native CI evidence (correction)
+
+A post-implementation CI run on commit `b5a7cb72d755d903a04ee6e55e268daaca9732f6` exposed an important OS distinction: Ubuntu Python 3.15 raised `OSError(errno.EBADF)`, but Windows Python 3.15 raised `TypeError: scandir: path should be string, bytes, os.PathLike or None, not int`. The official Python 3.15 API documentation states file-descriptor support for `scandir()` was added on **Unix**; `os.supports_fd` identifies supported functions at runtime.
+
+The native test now branches on `os.scandir in os.supports_fd`, asserts EBADF only on supported file-descriptor platforms and TypeError on platforms without integer-path support. No general "Python 3.15 always raises EBADF" user-visible claim is allowed. These are CI interpreter observations, not checks of the user's machine. The earlier scope note has been superseded where it implied an OS-independent exception.
+
+Source: https://docs.python.org/3.15/library/os.html (os.scandir and os.supports_fd). Source bytes and upstream commit SHA remain NOT_ATTESTED.
