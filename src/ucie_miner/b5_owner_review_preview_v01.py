@@ -25,6 +25,26 @@ TITLES = {
     "UCIE-SKILLBOOK-PY-SCANDIR-001": "Python · 폴더 탐색 조건 확인",
     "UCIE-SKILLBOOK-GIT-PORCELAIN-002": "Git · 상태 정보 노출 범위",
 }
+TASK_PROMPTS = {
+    "UCIE-SKILLBOOK-PY-SCANDIR-001": (
+        "Python 3.15에서 폴더를 살펴볼 때, 가장 먼저 확인할 조건은 무엇일까요?"
+    ),
+    "UCIE-SKILLBOOK-GIT-PORCELAIN-002": (
+        "Git 상태 정보를 확인할 때, 어떤 정보까지 공개해도 되는지 먼저 판단해 보세요."
+    ),
+}
+CHOICE_LABELS = {
+    "UCIE-SKILLBOOK-PY-SCANDIR-001": (
+        "운영체제와 os.scandir 호출 인자를 먼저 살펴본다",
+        "어떤 운영체제든 같은 오류라고 가정한다",
+        "프로그램 내용을 보지 않고 코드를 자동으로 바꾼다",
+    ),
+    "UCIE-SKILLBOOK-GIT-PORCELAIN-002": (
+        "입력 크기 제한과 출력할 정보의 범위를 확인한다",
+        "파일명 전체를 공개해도 안전하다고 가정한다",
+        "알 수 없는 저장소의 코드를 실행해서 확인한다",
+    ),
+}
 REFERENCE_HOSTS = {
     "UCIE-SKILLBOOK-PY-SCANDIR-001": "docs.python.org",
     "UCIE-SKILLBOOK-GIT-PORCELAIN-002": "git-scm.com",
@@ -132,7 +152,11 @@ def _case(plan: dict, case_id: str, block: int) -> str:
     return _shell(
         '<a class="back" href="' + ROUTE + '">다른 사례 고르기</a>'
         '<section class="panel"><h1>' + escape(title) + '</h1>'
-        '<p><strong>평가 과제:</strong> ' + escape(task["task_intent"]) + '</p>'
+        '<p><strong>평가 과제:</strong> ' + escape(TASK_PROMPTS[case_id]) + '</p>'
+        '<p>다음 중 어떤 확인이 가장 안전한 첫 행동인지 생각해 보세요. '
+        '이 화면은 답을 전송하거나 저장하지 않습니다.</p>'
+        '<ol>' + "".join('<li>' + escape(item) + '</li>'
+                         for item in CHOICE_LABELS[case_id]) + '</ol>'
         '<p><strong>익명 비교 블록 ' + str(block) +
         '/12:</strong> 순서는 미리 결정돼 있습니다. 실제 사람 관측 0건.</p>'
         '<p>' + previous + '현재 ' + str(block) + '/12' + following + '</p>'
