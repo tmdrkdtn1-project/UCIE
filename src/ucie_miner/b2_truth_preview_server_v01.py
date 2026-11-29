@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from .b1_b4_skillbook_capsule_link_v01 import build_pinned_b1_capsules
+from .b4_skillbook_draft_v01 import build_b4_skillbook
 from .b2_receipt_truth_view_v01 import render_b2_receipt_truth_view
 from .b1_b2_b3_truth_journey_v01 import build_truth_journey
 from .b3_documented_scandir_315_delta_v01 import evaluate_documented_scandir_delta
@@ -142,6 +143,41 @@ def route_truth_request(method: str, target: str, *,
             or journey["b3_retest_executed"] is not False
             or journey["b3_revision_authenticated"] is not False):
         raise ValueError("B1_B2_B3_PINNED_IDENTITY_DRIFT")
+    # B4 book is source-linked, but its OWN direct capsule linkage is still
+    # unavailable. Do not convert a preview join into a released book claim.
+    book = build_b4_skillbook()
+    source_parent = [row for row in book["source_provenance"]
+                     if row["source_id"] == capsule["source_id"]]
+    if (book["content_sha256"] != journey["skillbook_sha256"]
+            or book["skillbook_id"] != journey["skillbook_id"]
+            or len(source_parent) != 1
+            or source_parent[0]["sha256"] != capsule["source_document_sha256"]
+            or source_parent[0]["tag"] != capsule["source_tag"]
+            or book["capsule_link_status"] != "NOT_AVAILABLE_DO_NOT_INVENT"
+            or book["capsule_ids"] != []
+            or book["rights_approved"] is not False
+            or book["export_allowed"] is not False
+            or book["released"] is not False
+            or not book["human_chapters"]
+            or book["human_chapters"][0]["claim_kind"] !=
+               "UCIE_ORIGINAL_DERIVED_HYPOTHESIS"):
+        raise ValueError("B4_BOOK_SOURCE_OR_DIRECT_CAPSULE_STATUS_DRIFT")
+    b4 = (
+        '<section class="panel" aria-labelledby="skillbook-b4">'
+        '<h2 id="skillbook-b4">이 기술을 재사용할 때의 원리</h2>'
+        '<p>' + escape(book["human_chapters"][0]["text"], quote=True) + '</p>'
+        '<p>이 설명은 UCIE가 공식 자료를 바탕으로 정리한 검토 가설이며, '
+        '공식 문서가 입증한 범용 원칙이 아닙니다.</p>'
+        '<details><summary>SkillBook 근거와 미완료 상태 보기</summary>'
+        '<p>SkillBook: <code>' + escape(book["skillbook_id"], quote=True) +
+        '</code></p><p>SkillBook SHA-256: <code>' +
+        escape(book["content_sha256"], quote=True) + '</code></p>'
+        '<p>연결된 기준 Capsule: <code>' +
+        escape(journey["capsule_id"], quote=True) + '</code></p>'
+        '<p>출처 버전과 해시를 대조했지만 SkillBook 원본의 직접 Capsule '
+        '결속은 아직 미완료입니다. 독립 품질 검증·사용권·배포 승인도 없습니다.</p>'
+        '</details></section>'
+    )
     title = ("Python · 제한된 폴더 탐색"
              if capsule["source_id"] == "doc:python/cpython"
              else "Git · 상태 정보 최소 공개")
@@ -239,7 +275,7 @@ def route_truth_request(method: str, target: str, *,
         '<h1>' + escape(title, quote=True) + '</h1>'
         '<p>준비된 사례의 근거와 시험 범위를 읽는 미리보기입니다. '
         '현재 사용 중인 PC를 진단한 결과가 아닙니다.</p>'
-        '<section class="panel">' + html + '</section>' + b3 + official_delta)
+        '<section class="panel">' + html + '</section>' + b3 + b4 + official_delta)
 
 
 class TruthPreviewHandler(BaseHTTPRequestHandler):
