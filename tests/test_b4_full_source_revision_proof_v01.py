@@ -72,6 +72,17 @@ def _fake_meta(source_id: str, old: bytes, new: bytes):
         "old_source_git_blob_sha1": pin["old"]["git_blob_sha1"],
         "new_source_git_blob_sha1_provider_observed":
             pin["new"]["git_blob_sha1"],
+        "chapter_candidate": {
+            "chapter_id": ("UCIE_B4_SCANDIR_THREAD_SHARING_LIMIT_REVIEW_V01"
+                           if source_id == mod.PY else
+                           "UCIE_B4_GIT_PORCELAIN_V1_Z_VERSION_REVIEW_V01"),
+            "claim_type": "UCIE_AUTHORED_REVIEW_ONLY",
+            "original_ucie_guidance": "UCIE-authored original safe bounded recipe.",
+            "applicability": "Review a bounded synthetic source change only.",
+            "counterexample": "Do not infer native upstream behavior from metadata.",
+            "actual_source_change_accepted": False,
+            "version_change_approved": False,
+        },
     }
     parent = {
         "skillbook_id": "UCIE-SKILLBOOK-B4-TRANSFER-BOUNDARY-004",
@@ -167,6 +178,22 @@ class B4FullSourceRevisionTests(TestCase):
                 with self.subTest(source=source, value=str(type(a))):
                     with self.assertRaises(mod.FullSourceDeltaError):
                         mod.review_full_source_revision(source, a, b)
+
+    def test_actual_live_first_party_pins_link_to_original_b4_chapters(self):
+        cases, book = mod._linked_cases()
+        self.assertEqual(len(cases), 2)
+        self.assertFalse(book["export_allowed"])
+        for case in cases:
+            with self.subTest(source=case["source_id"]):
+                known = mod.PINNED_MATERIAL[case["source_id"]]
+                self.assertEqual(case["baseline_source_sha256"],
+                                 known["old"]["sha256"])
+                self.assertEqual(case["old_source_git_blob_sha1"],
+                                 known["old"]["git_blob_sha1"])
+                self.assertEqual(case["new_source_git_blob_sha1_provider_observed"],
+                                 known["new"]["git_blob_sha1"])
+                self.assertEqual(case["chapter_candidate"]["claim_type"],
+                                 "UCIE_AUTHORED_REVIEW_ONLY")
 
     def test_source_document_drift_prevents_execution(self):
         old, new = PY_OLD.encode(), PY_NEW.encode()
