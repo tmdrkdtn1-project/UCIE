@@ -194,6 +194,15 @@ def review_full_source_revision(
                        for p in (pins["old"], pins["new"]))):
         raise FullSourceDeltaError("EXACT_CASE_OR_SOURCE_PIN_DRIFT")
 
+    chapter = case.get("chapter_candidate")
+    if (type(chapter) is not dict
+            or chapter.get("claim_type") != "UCIE_AUTHORED_REVIEW_ONLY"
+            or chapter.get("actual_source_change_accepted") is not False
+            or chapter.get("version_change_approved") is not False
+            or type(chapter.get("chapter_id")) is not str
+            or not chapter["chapter_id"].startswith("UCIE_B4_")):
+        raise FullSourceDeltaError("B4_CHAPTER_CANDIDATE_CONTRACT_DRIFT")
+
     old = _verify_material(old_raw, pins["old"])
     new = _verify_material(new_raw, pins["new"])
     scope, scope_info = (
@@ -209,6 +218,10 @@ def review_full_source_revision(
         "baseline_capsule_sha256": case["baseline_capsule_sha256"],
         "b4_parent_skillbook_id": b4["skillbook_id"],
         "b4_parent_skillbook_sha256": b4["content_sha256"],
+        "b4_chapter_review_candidate_id": chapter["chapter_id"],
+        "b4_chapter_review_original_guidance": chapter["original_ucie_guidance"],
+        "b4_chapter_review_applicability": chapter["applicability"],
+        "b4_chapter_review_counterexample": chapter["counterexample"],
         "old_tag": pins["old"]["tag"], "new_tag": pins["new"]["tag"],
         "old_commit": pins["old"]["commit"], "new_commit": pins["new"]["commit"],
         "old_full_sha256": pins["old"]["sha256"],
