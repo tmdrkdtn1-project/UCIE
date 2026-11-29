@@ -13,7 +13,6 @@ import json
 import os
 from pathlib import Path
 import platform
-import re
 import shutil
 import subprocess
 import sys
@@ -49,7 +48,7 @@ def _git_call(executable: str, args: tuple[str, ...], *,
               cwd: Path, environment: dict[str, str]) -> bytes:
     if (type(executable) is not str or not Path(executable).is_absolute()
             or type(args) is not tuple
-            or not 1 <= len(args) <= 10
+            or not 1 <= len(args) <= 16
             or not all(type(a) is str and len(a) <= 160 for a in args)
             or not cwd.is_absolute()):
         raise NativeVersionError("UNSAFE_NATIVE_GIT_CALL")
@@ -218,7 +217,7 @@ def review_exact_native_versions(*, run_native: bool = False) -> dict:
                                     "EXACT_NATIVE_FIRST_PARTY_TRIAL_PASS_REVIEW_HOLD"
                                     if not failure_ids else
                                     "EXACT_NATIVE_FIRST_PARTY_REGRESSION_HOLD")
-                            except (OSError, ValueError, RuntimeError) as exc:
+                            except (OSError, ValueError, RuntimeError):
                                 failure_ids = ["NATIVE_DISPOSABLE_TRIAL_FAILED"]
                                 state = "EXACT_NATIVE_FIRST_PARTY_REGRESSION_HOLD"
 
