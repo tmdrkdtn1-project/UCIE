@@ -64,12 +64,11 @@ class CrossOSSkillBookReviewTests(TestCase):
             out["skillbook_revision_candidates"]))
 
     def test_parent_source_pin_drift_rejected(self):
-        original = review.PINNED_MATERIAL
-        bad = deepcopy(original)
-        bad["doc:python/cpython"]["new"]["sha256"] = "f" * 64
-        # Pin mutation is not an approval: a static record cannot attest bytes.
-        # The protected parent B1 link is instead the authoritative join.
-        with patch.object(review, "_pin_parent", return_value=((), {})):
+        cases, book = review._pin_parent()
+        forged_cases = list(deepcopy(cases))
+        forged_cases[0]["new_source_git_blob_sha1_provider_observed"] = "f" * 40
+        with patch.object(review, "_pin_parent",
+                          return_value=(tuple(forged_cases), book)):
             with self.assertRaises(review.CrossOSReviewError):
                 review.build_cross_os_skillbook_review()
 
@@ -85,7 +84,7 @@ class CrossOSSkillBookReviewTests(TestCase):
     def test_b5_wrong_capsule_rejected_when_source_case_drift(self):
         original = review.build_b5_study_plan()
         forged = deepcopy(original)
-        forged["tasks"][0]["case_id"] = "UNAPPROVED_CASE"
+        forged["tasks"][0]["capsule_id"] = "UCIE-FORGED-CAPSULE"
         with patch.object(review, "build_b5_study_plan", return_value=forged):
             with self.assertRaises(review.CrossOSReviewError):
                 review.build_cross_os_skillbook_review()
