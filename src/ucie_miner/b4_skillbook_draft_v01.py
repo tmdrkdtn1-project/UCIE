@@ -240,9 +240,10 @@ def build_source_linked_b4_skillbook() -> dict:
                 or parent.get("sha256") != cap.get("source_document_sha256")
                 or cap.get("parent_principle_sha256") !=
                    baseline["parent_principle_sha256"]
-                or cap.get("case_id") not in (
-                    "UCIE-SKILLBOOK-PY-SCANDIR-001",
-                    "UCIE-SKILLBOOK-GIT-PORCELAIN-002")
+                or cap.get("case_id") != {
+                    "doc:python/cpython": "UCIE-SKILLBOOK-PY-SCANDIR-001",
+                    "doc:git/git": "UCIE-SKILLBOOK-GIT-PORCELAIN-002",
+                }[cap["source_id"]]
                 or type(cap.get("content_sha256")) is not str
                 or len(cap["content_sha256"]) != 64
                 or cap.get("capsule_id") !=
