@@ -207,9 +207,10 @@ def route_truth_request(method: str, target: str, *,
         official_delta = (
             '<section class="panel" aria-labelledby="documented-python-change">'
             '<h2 id="documented-python-change">Python 3.15에서 달라진 점</h2>'
-            '<p>공식 Python 문서에 따르면 3.15부터 '
-            '<code>os.scandir(-1)</code>은 <code>OSError(errno.EBADF)</code>로 '
-            '실패합니다. 이는 문서에서 확인한 변경 사항입니다.</p>'
+            '<p>Python 3.15의 Unix 파일 기술자 경로에서는 '
+            '<code>os.scandir(-1)</code>이 <code>OSError(errno.EBADF)</code>로 '
+            '실패합니다. Windows에서는 정수형 경로 인자가 지원되지 않아 '
+            '<code>TypeError</code>가 발생했습니다(각 환경의 CI 관측).</p>'
             '<p>' + local_code_note + '</p>'
             '<p>실제 사용자 프로그램에 <code>os.scandir(-1)</code> 호출이 '
             '있는지는 확인하지 않았으며, 그런 호출에 대해서만 점검과 재시험을 '
