@@ -378,6 +378,17 @@ try:
  assert b["active_slot"]!=a["active_slot"]
  assert b["previous_slot"]==a["active_slot"]
  assert life.verify_selected(root,**owner_args)["product_version"]=="0.1.1"
+ v2=b.get("v2_technical_smoke")
+ assert type(v2) is dict and v2.get("schema")=="UCIE_SIGNED_SLOT_V2_TECHNICAL_SMOKE_V01"
+ assert v2["product_sha256"]==sha256(product_B.read_bytes()).hexdigest()
+ assert v2["installed_source_files_verified"]>0
+ assert v2["native_dependencies"]["versions"]=={"cryptography":"50.0.2","cffi":"2.1.1","pycparser":"3.12"}
+ assert v2["preview"]["review_graph_assets"]==11 and v2["preview"]["beginner_case_count"]==4
+ assert v2["preview"]["disposable_recovery_verified"] is True
+ assert v2["customer_distribution_authorized"] is False
+ stored=json.loads((root/"slots"/b["active_slot"]/"receipt.json").read_text("ascii"))
+ assert stored["v2_technical_smoke_sha256"]==sha256(life._canon(v2)).hexdigest()
+ print("UCIE_STAGE_V2_SIGNED_B_SMOKE_PASS",flush=True)
  print("UCIE_STAGE_INSTALL_B_PASS",flush=True)
  code,body=get("/local")
  assert code==403 and "MEMBERSHIP_ACCESS_DENIED" in body
@@ -403,6 +414,13 @@ assert life.verify_selected(root,**owner_args)["product_version"]=="0.1.0"
 # Switching back to signed B remains allowed with the same independent pin.
 life.rollback(root,consent=life.ROLLBACK_CONSENT,**owner_args)
 assert life.verify_selected(root,**owner_args)["product_version"]=="0.1.1"
+# Verify the same B after real pointer rollback/forward, without a new install.
+from ucie_miner import customer_functional_ab_lifecycle_v01 as ab_v2
+bslot=root/"slots"/b["active_slot"]
+bexe=bslot/"venv"/"Scripts"/"python.exe"
+after=ab_v2._smoke_v2_preview(bexe,bslot,life._env())
+assert after==v2["preview"]
+print("UCIE_STAGE_V2_B_FORWARD_SMOKE_PASS",flush=True)
 print("UCIE_STAGE_REMOVE_START",flush=True)
 removed=life.remove_technical_install(root,consent=life.REMOVE_CONSENT)
 assert removed["removed_registered_slots"]==2
@@ -471,6 +489,8 @@ print(json.dumps({
  "local_spdx_noassertion_packages":4,
  "product_source_versions_distinct":True,
  "offline_two_installed_native_vendor_slots":True,
+ "signed_B_v2_preselection_and_forward_check":True,
+ "signed_B_v2_technical_smoke":v2,
  "per_get_signed_recipient_http200_and_after_tamper_http403":True,
   "real_native_signed_synthetic_membership_http200_and_tamper_http403":True,
   "signed_member_snapshot_survives_product_uninstall_before_CI_cleanup":True,
@@ -743,6 +763,9 @@ def run_clean_vendor_recipient(root: Path, env: dict[str, str]) -> dict:
                 "B3_B4_REAL_SIGNED_A_TO_B_TO_A_TO_B_WINDOWS_PRIVATE_SLOT_PASS"
                 or slots.get("installed_lifecycle_unit_cases_executed")!=16
                 or slots.get("installed_lifecycle_unit_cases_skipped")!=0
+                or slots.get("signed_B_v2_preselection_and_forward_check") is not True
+                or type(slots.get("signed_B_v2_technical_smoke")) is not dict
+                or slots["signed_B_v2_technical_smoke"].get("customer_distribution_authorized") is not False
                 or slots.get("product_source_versions_distinct") is not True
                 or slots.get("per_get_signed_recipient_http200_and_after_tamper_http403") is not True
                 or slots.get("real_native_signed_synthetic_membership_http200_and_tamper_http403") is not True

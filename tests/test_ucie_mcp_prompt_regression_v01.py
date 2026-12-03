@@ -184,5 +184,81 @@ class MCPPromptGetWireRegressionTests(unittest.TestCase):
                 "CONTRACT_MATCH" if not before else "CONTRACT_VIOLATION")
 
 
+
+class RawAndSessionCaptureTests(unittest.TestCase):
+    def raw(self, case="valid_prompt", ident=41, protocol="2025-11-25"):
+        return json.dumps({"case": case, "protocol_revision": protocol,
+                           "request": m._request(case, ident),
+                           "response": m._response(case, ident)}).encode("utf-8")
+
+    def test_duplicate_json_members_no_longer_silently_overwritten(self):
+        raw = self.raw()
+        duplicate = raw.replace(b'"id": 41', b'"id": 40, "id": 41', 1)
+        self.assertEqual(m.assess_transcript(json.loads(duplicate))["status"], "CONTRACT_MATCH")
+        self.assertEqual(m.assess_raw_transcript(duplicate)["status"], "INPUT_REJECTED_NO_GO")
+        nested = self.raw("unknown_prompt").replace(
+            b'"code": -32602', b'"code": 0, "code": -32602')
+        self.assertEqual(m.assess_raw_transcript(nested)["status"], "INPUT_REJECTED_NO_GO")
+        stdin = io.TextIOWrapper(io.BytesIO(duplicate), encoding="utf-8")
+        out = io.StringIO()
+        with patch("sys.stdin", stdin), contextlib.redirect_stdout(out):
+            self.assertEqual(m.main(["--stdin"]), 2)
+        self.assertEqual(json.loads(out.getvalue())["reason"], "RAW_CAPTURE_INVALID_OR_AMBIGUOUS")
+
+    def test_raw_boundaries_and_recursive_decoded_input(self):
+        for raw in (None, b"", b"x"*16385, b"{}", b"[]", b"\xff",
+                    b'{"x":NaN}', b"["*1500 + b"]"*1500,
+                    self.raw()+b" {}",
+                    self.raw().replace(b'"case":', b'"foreign": 1, "case":', 1)):
+            self.assertEqual(m.assess_raw_transcript(raw)["status"], "INPUT_REJECTED_NO_GO")
+        recursive = {}
+        recursive["self"] = recursive
+        self.assertEqual(m.assess_transcript(recursive)["status"], "INPUT_REJECTED_NO_GO")
+
+    def test_session_unique_typed_ids_and_expected_error(self):
+        captures = (self.raw(ident=1), self.raw("unknown_prompt", "1"),
+                    self.raw("missing_required_argument", 2))
+        out = m.assess_session_capture(captures, capture_complete=True)
+        self.assertEqual(out["status"], "SESSION_FIXTURE_CONTRACT_MATCH")
+        self.assertEqual(out["contract_matches"], 3)
+        self.assertEqual(out["request_id_reuse"], 0)
+        self.assertFalse(out["session_origin_authenticated"])
+
+    def test_same_requestor_id_reuse_across_individually_valid_pairs(self):
+        pair = self.raw(ident="UCIE_PRIVATE_FIXTURE_ID")
+        captures = (pair, self.raw("unknown_prompt", "UCIE_PRIVATE_FIXTURE_ID"))
+        self.assertTrue(all(m.assess_raw_transcript(x)["status"] == "CONTRACT_MATCH"
+                            for x in captures))
+        out = m.assess_session_capture(captures, capture_complete=True)
+        self.assertEqual(out["status"], "SESSION_CONTRACT_VIOLATION")
+        self.assertEqual(out["request_id_reuse"], 1)
+        self.assertNotIn("UCIE_PRIVATE_FIXTURE_ID", json.dumps(out))
+
+    def test_wrong_response_and_execution_control_are_distinct(self):
+        wrong = json.loads(self.raw())
+        wrong["response"]["id"] = 42
+        out = m.assess_session_capture((json.dumps(wrong).encode(),), capture_complete=True)
+        self.assertEqual(out["status"], "SESSION_CONTRACT_VIOLATION")
+        self.assertEqual(out["violations"], 1)
+        out = m.assess_session_capture((self.raw("prompt_execution_error"),), capture_complete=True)
+        self.assertEqual(out["status"], "SESSION_CONTROL_ONLY_REVIEW")
+        self.assertEqual(out["control_only"], 1)
+
+    def test_incomplete_mixed_and_ambiguous_session_never_partial_success(self):
+        for captures, complete in (
+                ((), True), ((self.raw(),)*9, True), ((self.raw(),), False),
+                ((self.raw(),), 1), ((self.raw(), b"{}"), True),
+                ((self.raw(), self.raw(ident=42, protocol="2026-07-28")), True)):
+            out = m.assess_session_capture(captures, capture_complete=complete)
+            self.assertEqual(out["status"], "SESSION_CAPTURE_UNVERIFIED")
+            self.assertIsNone(out["contract_matches"])
+
+    def test_positive_raw_cases_match_historical_contract(self):
+        for protocol in m.PROTOCOLS:
+            for case in m.CASES:
+                raw = self.raw(case, protocol=protocol)
+                self.assertEqual(m.assess_raw_transcript(raw), m.assess_transcript(json.loads(raw)))
+
+
 if __name__ == "__main__":
     unittest.main()

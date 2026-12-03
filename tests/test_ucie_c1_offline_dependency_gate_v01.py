@@ -39,6 +39,7 @@ def _create_inert_wheel(
     malformed_record: bool = False,
     requires_dist: str = "",
     extra_member: str | None = None,
+    metadata_suffix: str = "",
 ) -> Path:
     wheelhouse.mkdir(parents=True, exist_ok=True)
     filename = file_name or (
@@ -48,6 +49,7 @@ def _create_inert_wheel(
     meta = (
         f"Metadata-Version: 2.3\nName: {distribution}\nVersion: {version}\n"
         + (f"Requires-Dist: {requires_dist}\n" if requires_dist else "")
+        + metadata_suffix
     ).encode()
     contents = {
         dist + "METADATA": meta,
@@ -248,3 +250,40 @@ class UCIEC1OfflineDependencyAndDynamicTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WindowsWheelBoundaryTests(unittest.TestCase):
+    def test_record_valid_but_windows_unsafe_paths_rejected(self):
+        for extra in ("cryptography/__INIT__.py", "CRYPTOGRAPHY/other.py",
+                      "cryptography/CON.txt", "cryptography/aux .txt",
+                      "cryptography/payload:stream", "cryptography/ending.",
+                      "cryptography/ending ", "cryptography/__init__.py/child",
+                      "cryptography/LPT².txt", "C:/payload.txt"):
+            with self.subTest(extra=extra), TemporaryDirectory(prefix="UCIE_WHEEL_PATH_") as tmp:
+                wheel = _create_inert_wheel(Path(tmp), extra_member=extra)
+                with self.assertRaises(gate.OfflineDependencyError):
+                    gate._inspect_wheel(wheel)
+
+    def test_metadata_license_file_hash_not_rights_approval(self):
+        with TemporaryDirectory(prefix="UCIE_LICENSE_FIXTURE_") as tmp:
+            name = "cryptography-50.0.2.dist-info/licenses/LICENSE.txt"
+            wheel = _create_inert_wheel(Path(tmp), extra_member=name)
+            report = gate._inspect_wheel(wheel)
+            self.assertEqual(report["license_evidence_files"],
+                [{"member": name, "sha256": sha256(b"UCIE synthetic bad file\\n".replace(b"\\n", b"\n")).hexdigest()}])
+            self.assertFalse(report["license_terms_approved"])
+            self.assertFalse(report["publisher_signature_verified"])
+
+
+    def test_metadata_header_identity_and_body_are_distinct(self):
+        with TemporaryDirectory(prefix="UCIE_WHEEL_META_BODY_") as tmp:
+            wheel = _create_inert_wheel(Path(tmp), metadata_suffix=
+                "License-Expression: MIT\n\nName: example in description\n")
+            result = gate._inspect_wheel(wheel)
+            self.assertEqual(result["name"], "cryptography")
+            self.assertEqual(result["license_expression_declared"], "MIT")
+            self.assertFalse(result["license_terms_approved"])
+        with TemporaryDirectory(prefix="UCIE_WHEEL_META_DUP_") as tmp:
+            wheel = _create_inert_wheel(Path(tmp), metadata_suffix="name: duplicate\n")
+            with self.assertRaises(gate.OfflineDependencyError):
+                gate._inspect_wheel(wheel)

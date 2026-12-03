@@ -169,6 +169,43 @@ class UCIEOwnerWheelAcquisitionV01Tests(unittest.TestCase):
         self.assertTrue(result["all_local_bytes_match_captured_pypi_digests"])
         self.assertFalse(result["customer_distribution_authorized"])
 
+
+    def test_duplicate_distribution_and_receipt_metadata_rejected(self):
+        stage, official = self._wheels()
+        receipt = owner.validate_candidate(stage, official)
+        store = self.root / owner.WHEELHOUSE
+        store.parent.mkdir(parents=True)
+        stage.rename(store)
+        file = self.root / owner.RECEIPT
+        file.write_text(json.dumps(receipt), encoding="ascii")
+        valid = owner.verify_local(self.root)
+        self.assertEqual(len(valid["dependency_inventory"]), 3)
+        self.assertTrue(all(not row["license_terms_approved"]
+                            for row in valid["dependency_inventory"]))
+        from copy import deepcopy
+        for key, value in (("size", -1), ("wheel_RECORD_verified", False),
+                           ("third_party_rights_approved", True)):
+            bad = deepcopy(receipt)
+            bad["files"][0][key] = value
+            file.write_text(json.dumps(bad), encoding="ascii")
+            with self.assertRaises(owner.WheelAcquisitionError):
+                owner.verify_local(self.root)
+        file.write_text(json.dumps(receipt)[:-1] + ',"schema":"duplicate"}', encoding="ascii")
+        with self.assertRaises(owner.WheelAcquisitionError):
+            owner.verify_local(self.root)
+        # Three valid wheels can still represent fewer than three distributions.
+        bad = deepcopy(receipt)
+        original = next(x for x in bad["files"] if x["distribution"] == "cryptography")
+        removed = next(x for x in bad["files"] if x["distribution"] == "pycparser")
+        (store / removed["filename"]).unlink()
+        duplicate = dict(original)
+        duplicate["filename"] = "cryptography-50.0.2-py2-none-any.whl"
+        (store / duplicate["filename"]).write_bytes((store / original["filename"]).read_bytes())
+        bad["files"][bad["files"].index(removed)] = duplicate
+        file.write_text(json.dumps(bad), encoding="ascii")
+        with self.assertRaises(owner.WheelAcquisitionError):
+            owner.verify_local(self.root)
+
     def test_offline_tamper_after_receipt_cannot_pass(self):
         stage, official = self._wheels()
         receipt = owner.validate_candidate(stage, official)

@@ -113,3 +113,48 @@ def _report(counts: dict[str, int], entries: int) -> dict:
         "other_project_access": False,
         "security_boundary_certified": False,
     }
+
+
+# Additive process-result boundary; the historical bytes-only parser is unchanged.
+STATUS_CAPTURE_ARGS = ("status", "--porcelain=v1", "-z", "--untracked-files=all",
+                       "--ignore-submodules=none")
+CAPTURE_SCHEMA = "UCIE_GIT_STATUS_CAPTURE_REVIEW_V01"
+
+
+def classify_status_capture(returncode: object, stdout: object, stderr: object,
+                            *, capture_complete: bool, argv_suffix: tuple) -> dict:
+    """Classify a caller-supplied result for the exact bounded status request.
+
+    A zero exit code is not a clean repository. Even empty output is only
+    meaningful after successful complete capture for the declared command.
+    The caller's completeness/argv claims are NOT independently authenticated.
+    Ignored files and any scope outside the status command are not assessed.
+    No process launch, repository scan, permission grant or pathname output.
+    """
+    summary = None
+    if (type(capture_complete) is not bool or not capture_complete
+            or type(argv_suffix) is not tuple or argv_suffix != STATUS_CAPTURE_ARGS
+            or type(returncode) is not int or returncode != 0
+            or type(stdout) is not bytes or len(stdout) > MAX_BYTES
+            or type(stderr) is not bytes or stderr != b""):
+        result = "STATUS_CAPTURE_UNVERIFIED"
+    else:
+        try:
+            summary = summarize_porcelain_v1_z(stdout)
+        except PorcelainSummaryError:
+            result = "STATUS_FORMAT_OR_BUDGET_REJECTED"
+        else:
+            result = ("STATUS_CHANGES_REPORTED" if summary["total_entries"]
+                      else "STATUS_NO_CHANGES_REPORTED")
+    return {
+        "schema": CAPTURE_SCHEMA, "result": result,
+        "total_entries": summary["total_entries"] if summary else None,
+        "counts": summary["counts"] if summary else None,
+        "actual_repository_clean_verified": False,
+        "capture_origin_authenticated": False,
+        "ignored_files_assessed": False,
+        "git_process_executed_by_classifier": False,
+        "filenames_or_content_returned": False,
+        "customer_release_authorized": False,
+        "operating_database_writes": 0,
+    }
