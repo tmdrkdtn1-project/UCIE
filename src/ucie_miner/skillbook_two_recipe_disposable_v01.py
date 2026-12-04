@@ -14,9 +14,14 @@ from zipfile import BadZipFile, ZIP_STORED, ZipFile, ZipInfo
 
 SCHEMA = "UCIE_SKILLBOOK_TWO_RECIPE_DISPOSABLE_DRAFT_V01"
 MAIN_COMMIT = "c41460cd708ca911b64330ccded603fae5e552f3"
+# Original authored materials retain their historical main source pin.
+# Additive capture-result classifier is pinned separately to the reviewed draft.
+GIT_RECIPE_REVISION_COMMIT = "c7c8ff91a9baed321fd4bc3ae03392ea926c6f51"
+GIT_RECIPE_PREVIOUS_BLOB = "aff4375e5fd964edf8e47b46f171e676e768f6b2"
+DRAFT_VERSION = "0.1.1-draft"
 SOURCE_BLOBS = {
     "skillbook_scandir_recipe_v01.py": "6a26ea59cfebdd8d548fb88fd8a5039c5e16ac38",
-    "skillbook_git_porcelain_recipe_v01.py": "aff4375e5fd964edf8e47b46f171e676e768f6b2",
+    "skillbook_git_porcelain_recipe_v01.py": "a08e80d70cfa3935460731bb9979439904acd0b9",
 }
 PRODUCT_BLOBS = {
     "skillbook_product_v01.py": "666d4c3bd1549b353748f6ada6dc4eb8f9924e98",
@@ -66,7 +71,7 @@ from zipfile import ZipFile
 
 BLOBS = {
     "skillbook_scandir_recipe_v01.py": "6a26ea59cfebdd8d548fb88fd8a5039c5e16ac38",
-    "skillbook_git_porcelain_recipe_v01.py": "aff4375e5fd964edf8e47b46f171e676e768f6b2",
+    "skillbook_git_porcelain_recipe_v01.py": "a08e80d70cfa3935460731bb9979439904acd0b9",
 }
 SCHEMA = "UCIE_SKILLBOOK_TWO_RECIPE_DISPOSABLE_DRAFT_V01"
 CONTENT_SCHEMA = "UCIE_TWO_AUTHORED_SKILLBOOKS_V01"
@@ -109,6 +114,9 @@ def _run():
         manifest = json.loads(archive.read("MANIFEST.json"))
         if (type(manifest) is not dict
                 or manifest.get("schema") != SCHEMA
+                or manifest.get("version") != "0.1.1-draft"
+                or manifest.get("git_recipe_revision_commit") != "c7c8ff91a9baed321fd4bc3ae03392ea926c6f51"
+                or manifest.get("git_recipe_previous_blob") != "aff4375e5fd964edf8e47b46f171e676e768f6b2"
                 or manifest.get("content_schema") != CONTENT_SCHEMA
                 or manifest.get("principle_schema") != "UCIE_SKILLBOOK_CROSS_SOURCE_PRINCIPLE_V01"
                 or type(manifest.get("principle_content_sha256")) is not str
@@ -445,13 +453,15 @@ def build_draft_bundle() -> tuple[bytes, dict]:
     members["PRINCIPLE.json"] = principle_json
     members["PRINCIPLE.md"] = principle_md
     manifest = {
-        "schema": SCHEMA, "version": "0.1.0-draft",
+        "schema": SCHEMA, "version": DRAFT_VERSION,
         "principle_schema": PRINCIPLE_SCHEMA,
         "principle_id": PRINCIPLE_ID,
         "principle_content_sha256": principle_digest,
         "composer_git_blob_sha1": COMPOSER_BLOB,
         "content_schema": CONTENT_SCHEMA, "blueprint_id": blueprint_id,
         "pinned_main_commit": MAIN_COMMIT,
+        "git_recipe_revision_commit": GIT_RECIPE_REVISION_COMMIT,
+        "git_recipe_previous_blob": GIT_RECIPE_PREVIOUS_BLOB,
         "sources_git_blob_sha1": SOURCE_BLOBS,
         "authored_product_git_blob_sha1": PRODUCT_BLOBS,
         "member_sha256": {k: sha256(v).hexdigest() for k, v in sorted(members.items())},
@@ -485,6 +495,8 @@ def build_draft_bundle() -> tuple[bytes, dict]:
         "archive_bytes": len(result),
         "entries": list(ENTRY_NAMES),
         "pinned_main_commit": MAIN_COMMIT,
+        "git_recipe_revision_commit": GIT_RECIPE_REVISION_COMMIT,
+        "git_recipe_previous_blob": GIT_RECIPE_PREVIOUS_BLOB,
         "blueprint_id": blueprint_id,
         "principle_id": PRINCIPLE_ID,
         "curated_original_cross_source_chapter_included": True,
@@ -533,6 +545,9 @@ def verify_draft_bundle_before_execution(raw: bytes, expected_sha256: str) -> di
                     or type(principle) is not dict
                     or manifest.get("schema") != SCHEMA
                     or manifest.get("pinned_main_commit") != MAIN_COMMIT
+                    or manifest.get("version") != DRAFT_VERSION
+                    or manifest.get("git_recipe_revision_commit") != GIT_RECIPE_REVISION_COMMIT
+                    or manifest.get("git_recipe_previous_blob") != GIT_RECIPE_PREVIOUS_BLOB
                     or manifest.get("sources_git_blob_sha1") != SOURCE_BLOBS
                     or manifest.get("authored_product_git_blob_sha1") != PRODUCT_BLOBS
                     or manifest.get("composer_git_blob_sha1") != COMPOSER_BLOB

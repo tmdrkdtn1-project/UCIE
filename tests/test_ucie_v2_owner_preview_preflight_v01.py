@@ -88,6 +88,18 @@ class OwnerB1B5PreflightTests(TestCase):
             with self.assertRaises(s.PreflightError):
                 s.build_owner_preflight()
 
+    def test_review_navigation_exact_counts_and_target_ids(self):
+        for changed in (
+            self.html.replace('href="#technical-review"', 'href="#unexpected-review"', 1),
+            self.html.replace('</body>', '<a href="#case-mcp-prompts">duplicate</a></body>'),
+            self.html.replace('id="technical-review"', 'id="missing-technical-review"', 1),
+        ):
+            with self.subTest(case=changed == self.html):
+                self.assertNotEqual(changed, self.html)
+                with patch.object(s, "render_all_cases_page", return_value=changed):
+                    with self.assertRaises(s.PreflightError):
+                        s.build_owner_preflight()
+
     def test_duplicate_id_rejected(self):
         changed=self.html.replace('</body>',
              '<div id="case-mcp-prompts"></div></body>')

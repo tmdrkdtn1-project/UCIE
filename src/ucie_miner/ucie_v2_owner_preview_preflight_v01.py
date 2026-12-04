@@ -8,6 +8,7 @@ human trial, server, new route or approval. No arbitrary paths/input allowed.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from hashlib import sha256
 from html.parser import HTMLParser
 import json
@@ -92,7 +93,12 @@ def build_owner_preflight() -> tuple[dict, str]:
         capsule.official_spec_url,
         capsule.first_party_sdk_ci_url,
     }
-    expected_anchors = {f"#case-{case}" for case in EXAMPLE_IDS}
+    # Fixed technical-review navigation added in V2; no arbitrary anchors.
+    expected_anchors = Counter(f"#case-{case}" for case in EXAMPLE_IDS)
+    expected_anchors.update(("#technical-review", "#case-mcp-prompts",
+                             "#version-asset-shelf", "#integrated-asset-impact",
+                             "#b5-first-use-evaluation", "#owner-acceptance"))
+    expected_links = Counter(expected_urls) + expected_anchors
     links = scanner.links
     if (scanner.violations
             or scanner.counts.get("html") != 1
@@ -101,8 +107,8 @@ def build_owner_preflight() -> tuple[dict, str]:
             or scanner.counts.get("main") != 1
             or not required_ids.issubset(scanner.ids)
             or any(not isinstance(u, str) for u in links)
-            or set(links) != expected_urls | expected_anchors
-            or len(links) != len(expected_urls | expected_anchors)
+            or Counter(links) != expected_links
+            or any(anchor[1:] not in scanner.ids for anchor in expected_anchors)
             or any(urlsplit(url).scheme != "https" for url in expected_urls)
             or any(not urlsplit(url).hostname for url in expected_urls)):
         raise PreflightError("preview structure or source proof scope changed")
