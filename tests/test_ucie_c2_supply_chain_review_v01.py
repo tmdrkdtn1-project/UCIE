@@ -79,6 +79,9 @@ class C2SupplyChainTests(unittest.TestCase):
             files.append({
                 "distribution": name, "version": version,
                 "filename": wheel.name, "sha256": sha256(wheel.read_bytes()).hexdigest(),
+                "size": wheel.stat().st_size,
+                "wheel_RECORD_verified": _inspect_wheel(wheel)["metadata_record_sha256_verified"],
+                "third_party_rights_approved": False,
             })
         (self.root / RECEIPT).write_text(json.dumps({
             "schema": C1_SCHEMA, "status": C1_STATUS,
@@ -127,6 +130,7 @@ class C2SupplyChainTests(unittest.TestCase):
         for item in data["files"]:
             if item["distribution"] == name:
                 item["sha256"] = sha256(new.read_bytes()).hexdigest()
+                item["size"] = new.stat().st_size
         receipt.write_text(json.dumps(data))
         output = inspect_c2(self.root)
         self.assertIn("DECLARED_LICENSE_FILE_MISSING:pycparser", output["blockers"])

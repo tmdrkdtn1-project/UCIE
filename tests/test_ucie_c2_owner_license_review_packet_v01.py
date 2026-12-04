@@ -14,7 +14,7 @@ from ucie_miner.customer_c2_owner_license_review_packet_v01 import (
 from ucie_miner.customer_owner_wheelhouse_acquire_v01 import (
     PINNED, RECEIPT, SCHEMA as C1_SCHEMA, STATUS as C1_STATUS, _requirements,
 )
-from ucie_miner.customer_offline_dependency_gate_v01 import WHEELHOUSE
+from ucie_miner.customer_offline_dependency_gate_v01 import WHEELHOUSE, _inspect_wheel
 
 
 class C2OwnerRightsPacketTests(unittest.TestCase):
@@ -35,6 +35,9 @@ class C2OwnerRightsPacketTests(unittest.TestCase):
                 "distribution": name, "version": version,
                 "filename": path.name,
                 "sha256": sha256(path.read_bytes()).hexdigest(),
+                "size": path.stat().st_size,
+                "wheel_RECORD_verified": _inspect_wheel(path)["metadata_record_sha256_verified"],
+                "third_party_rights_approved": False,
             })
         self.receipt = self.root / RECEIPT
         self.receipt.write_text(json.dumps({
@@ -86,6 +89,7 @@ class C2OwnerRightsPacketTests(unittest.TestCase):
         for file in receipt["files"]:
             if file["distribution"] == "pycparser":
                 file["sha256"] = sha256(new.read_bytes()).hexdigest()
+                file["size"] = new.stat().st_size
         self.receipt.write_text(json.dumps(receipt))
         with self.assertRaises(C2PacketError):
             prepare_owner_rights_packet(self.root)

@@ -226,7 +226,15 @@ def verify_local(root: Path) -> dict:
             or not manifest_file.is_file() or manifest_file.stat().st_size > 15_000):
         raise WheelAcquisitionError("wheelhouse and bounded receipt not both available")
     try:
-        receipt = json.loads(manifest_file.read_text(encoding="ascii"))
+        def unique_pairs(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError("duplicate capture receipt key")
+                result[key] = value
+            return result
+        receipt = json.loads(manifest_file.read_text(encoding="ascii"),
+                             object_pairs_hook=unique_pairs)
     except (OSError, ValueError, UnicodeError) as exc:
         raise WheelAcquisitionError("wheelhouse receipt unreadable") from exc
     if (not isinstance(receipt, dict) or receipt.get("schema") != SCHEMA
@@ -239,29 +247,44 @@ def verify_local(root: Path) -> dict:
             or len(receipt["files"]) != len(PINNED)):
         raise WheelAcquisitionError("wheelhouse receipt contract drift")
     expected_names = set()
+    distributions = set()
+    inventory = []
     for entry in receipt["files"]:
         if type(entry) is not dict:
             raise WheelAcquisitionError("bad wheel record")
         name, version, filename = (
             entry.get("distribution"), entry.get("version"), entry.get("filename"))
         if (type(filename) is not str or "/" in filename or chr(92) in filename
-                or (name, version) not in PINNED or filename in expected_names
+                or (name, version) not in PINNED or name in distributions
+                or filename.casefold() in {n.casefold() for n in expected_names}
                 or not filename.endswith(".whl")):
             raise WheelAcquisitionError("unknown wheel receipt file")
         expected_names.add(filename)
+        distributions.add(name)
         file = store / filename
         if file.is_symlink() or not file.is_file():
             raise WheelAcquisitionError("missing or linked pinned wheel")
         row = _inspect_wheel(file)
         if (row["name"] != name or row["version"] != version
-                or entry.get("sha256") != sha256(file.read_bytes()).hexdigest()):
-            raise WheelAcquisitionError("offline wheelhouse hash does not match receipt")
-    if set(x.name for x in store.iterdir()) != expected_names:
+                or entry.get("sha256") != row["wheel_sha256"]
+                or type(entry.get("size")) is not int or entry["size"] != row["wheel_bytes"]
+                or entry.get("wheel_RECORD_verified") is not True
+                or entry.get("third_party_rights_approved") is not False):
+            raise WheelAcquisitionError("offline wheelhouse hash or metadata does not match receipt")
+        inventory.append({"distribution": name, "version": version,
+                          "wheel_sha256": row["wheel_sha256"],
+                          "python_tag": row["python_tag"], "abi_tag": row["abi_tag"],
+                          "platform_tag": row["platform_tag"],
+                          "license_evidence_file_count": len(row["license_evidence_files"]),
+                          "license_expression_present": bool(row["license_expression_declared"]),
+                          "license_terms_approved": False})
+    if distributions != set(PINNED_NAMES) or set(x.name for x in store.iterdir()) != expected_names:
         raise WheelAcquisitionError("extra files in pinned quarantine")
     return {
         "schema": SCHEMA, "status": STATUS,
         "mode": "OFFLINE_VERIFIED_AGAINST_UNTRUSTED_UNSIGNED_CAPTURE_RECEIPT",
         "wheel_count": len(expected_names),
+        "dependency_inventory": sorted(inventory, key=lambda row: row["distribution"]),
         "all_local_bytes_match_captured_pypi_digests": True,
         "packages_installed_or_executed": False,
         "complete_customer_install_acceptance": False,

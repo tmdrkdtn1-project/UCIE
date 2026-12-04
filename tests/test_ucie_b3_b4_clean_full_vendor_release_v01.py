@@ -96,5 +96,65 @@ class B3B4CleanVendorRecipientPolicyTests(unittest.TestCase):
         self.assertIn("customer_release_or_distribution_authorized", source)
 
 
+
+class SignedV2SlotIntegrationTests(unittest.TestCase):
+    def test_current_signed_B_preselection_checks_exact_installed_bytes(self):
+        from hashlib import sha256
+        from zipfile import ZipFile
+        from ucie_miner import customer_private_offline_lifecycle_v01 as life
+        from ucie_miner import customer_functional_ab_lifecycle_v01 as ab
+        name = "ucie_miner/ucie_v2_local_readonly_preview_v01.py"
+        health = "ucie_miner/customer_installed_health_v01.py"
+        with TemporaryDirectory(prefix="UCIE_SIGNED_V2_INERT_TEST_") as tmp:
+            folder = Path(tmp).resolve()
+            copied = folder / life.RELEASE_NAME
+            wheels = copied / "wheels"
+            wheels.mkdir(parents=True)
+            wheel = wheels / life.PRODUCT_NAMES[ab.B_VERSION]
+            source = {name: b"# inert preview", health: b"# inert health"}
+            with ZipFile(wheel, "w") as z:
+                for member, raw in source.items():
+                    z.writestr(member, raw)
+            verified = {"product_version": ab.B_VERSION,
+                        "product_sha256": sha256(wheel.read_bytes()).hexdigest()}
+            site = folder / "venv" / "Lib" / "site-packages"
+            for member, raw in source.items():
+                path = site / member
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(raw)
+            child = folder / "venv" / "Scripts" / "python.exe"
+            with patch.object(life.full, "_run", return_value="fixture") as run, patch.object(
+                    life.full, "_check_native", return_value={"versions": dict(life.vendor.PINNED)}
+            ), patch.object(ab, "_smoke_v2_preview", return_value={"fixture": True}) as smoke:
+                result = life._check_v2_signed_slot(child, copied, folder, verified)
+                self.assertEqual(result["installed_source_files_verified"], 2)
+                self.assertEqual(result["product_sha256"], verified["product_sha256"])
+                self.assertFalse(result["customer_distribution_authorized"])
+                run.assert_called_once()
+                smoke.assert_called_once()
+            (site / name).write_bytes(b"# altered")
+            with patch.object(life.full, "_run", side_effect=AssertionError("bad bytes executed")):
+                with self.assertRaises(life.OfflineProductLifecycleError):
+                    life._check_v2_signed_slot(child, copied, folder, verified)
+                with self.assertRaises(life.OfflineProductLifecycleError):
+                    life._check_v2_signed_slot(child, copied, folder,
+                        dict(verified, product_sha256="0"*64))
+                self.assertIsNone(life._check_v2_signed_slot(child, copied, folder,
+                    {"product_version": ab.A_VERSION}))
+
+    def test_signed_slot_gate_precedes_activation_and_ci_requires_real_B(self):
+        import inspect
+        from ucie_miner import customer_private_offline_lifecycle_v01 as life
+        source = inspect.getsource(life.install_or_update)
+        self.assertLess(source.index("_check_v2_signed_slot("),
+                        source.index("_pointer(root,slot,"))
+        self.assertIn("v2_technical_smoke_sha256", source)
+        self.assertIn('UCIE_STAGE_V2_SIGNED_B_SMOKE_PASS', full_ci.PRIVATE_SLOTS_CHILD)
+        self.assertIn('after==v2["preview"]', full_ci.PRIVATE_SLOTS_CHILD)
+        self.assertIn('signed_B_v2_preselection_and_forward_check',
+                      inspect.getsource(full_ci.run_clean_vendor_recipient))
+        compile(full_ci.PRIVATE_SLOTS_CHILD, "signed_slot_child", "exec")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -61,6 +61,37 @@ class TwoSkillBookDisposableConsumerTests(unittest.TestCase):
             for name, digest in manifest["member_sha256"].items():
                 self.assertEqual(sha256(archive.read(name)).hexdigest(), digest)
 
+    def test_recipe_revision_pins_are_bound_and_tamper_rejected(self):
+        raw, receipt = bundle.build_draft_bundle()
+        with ZipFile(BytesIO(raw)) as archive:
+            members = {name: archive.read(name) for name in archive.namelist()}
+        manifest = json.loads(members["MANIFEST.json"])
+        self.assertEqual(manifest["version"], "0.1.1-draft")
+        self.assertEqual(manifest["pinned_main_commit"], bundle.MAIN_COMMIT)
+        self.assertEqual(manifest["git_recipe_revision_commit"],
+                         bundle.GIT_RECIPE_REVISION_COMMIT)
+        self.assertEqual(manifest["git_recipe_previous_blob"],
+                         bundle.GIT_RECIPE_PREVIOUS_BLOB)
+        self.assertEqual(receipt["git_recipe_revision_commit"],
+                         bundle.GIT_RECIPE_REVISION_COMMIT)
+        self.assertNotEqual(bundle.GIT_RECIPE_PREVIOUS_BLOB,
+                            bundle.SOURCE_BLOBS["skillbook_git_porcelain_recipe_v01.py"])
+        for key in ("version", "git_recipe_revision_commit", "git_recipe_previous_blob"):
+            with self.subTest(key=key):
+                changed = dict(manifest)
+                changed[key] = "forged"
+                stream = BytesIO()
+                with ZipFile(stream, "w") as archive:
+                    for name in bundle.ENTRY_NAMES:
+                        payload = (json.dumps(changed).encode("ascii")
+                                   if name == "MANIFEST.json" else members[name])
+                        info, data = bundle._entry(name, payload)
+                        archive.writestr(info, data)
+                tampered = stream.getvalue()
+                with self.assertRaises(bundle.DraftBundleError):
+                    bundle.verify_draft_bundle_before_execution(
+                        tampered, sha256(tampered).hexdigest())
+
     def test_authored_chapter_provenance_machine_contract_and_revision(self):
         raw, receipt = bundle.build_draft_bundle()
         with ZipFile(BytesIO(raw)) as archive:

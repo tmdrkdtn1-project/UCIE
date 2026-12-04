@@ -116,7 +116,7 @@ def assess_transcript(value: Any) -> dict[str, Any]:
         encoded = json.dumps(
             value, ensure_ascii=False, separators=(",", ":"), allow_nan=False,
         ).encode("utf-8")
-    except (TypeError, ValueError, OverflowError, UnicodeError):
+    except (TypeError, ValueError, OverflowError, UnicodeError, RecursionError):
         return generic
     if len(encoded) > MAX_TRANSCRIPT_BYTES:
         return {**generic, "reason": "INPUT_TOO_LARGE"}
@@ -215,6 +215,94 @@ def synthetic_demonstration() -> dict[str, Any]:
     }
 
 
+
+# Raw boundary adapter, distinct from the historical decoded-object checker.
+MAX_SESSION_PAIRS = 8
+SESSION_SCHEMA = "UCIE_MCP_BOUNDED_SESSION_CAPTURE_V01"
+
+
+def _decode_capture(raw: bytes) -> dict:
+    if type(raw) is not bytes or not 0 < len(raw) <= MAX_TRANSCRIPT_BYTES:
+        raise ValueError("invalid capture size or type")
+
+    def unique(pairs):
+        obj = {}
+        for key, value in pairs:
+            if key in obj:
+                raise ValueError("duplicate JSON member")
+            obj[key] = value
+        return obj
+
+    def reject_constant(_):
+        raise ValueError("non-finite JSON constant")
+
+    obj = json.loads(raw.decode("utf-8"), object_pairs_hook=unique,
+                     parse_constant=reject_constant)
+    if type(obj) is not dict or set(obj) != {
+            "case", "protocol_revision", "request", "response"}:
+        raise ValueError("unexpected capture envelope")
+    return obj
+
+
+def assess_raw_transcript(raw: bytes) -> dict:
+    """Strict UCIE-owned fixture boundary; no transport or server execution."""
+    try:
+        obj = _decode_capture(raw)
+    except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
+        return _receipt("UNSPECIFIED", "UNSPECIFIED", "INPUT_REJECTED_NO_GO",
+                        "RAW_CAPTURE_INVALID_OR_AMBIGUOUS")
+    return assess_transcript(obj)
+
+
+def assess_session_capture(captures: tuple, *, capture_complete: bool) -> dict:
+    """Check bounded same-requestor fixture pairs in one declared session.
+
+    Not a JSON-RPC batch handler. Caller declares complete capture; we cannot
+    authenticate the session, server, actual transport, order or omitted IDs.
+    No raw IDs, prompts, messages, or payloads are returned.
+    """
+    core = {
+        "schema": SESSION_SCHEMA, "status": "SESSION_CAPTURE_UNVERIFIED",
+        "pair_count": None, "contract_matches": None, "control_only": None,
+        "violations": None, "request_id_reuse": None,
+        "session_origin_authenticated": False, "sdk_executed": False,
+        "customer_release_authorized": False, "network_requests": 0,
+        "persistent_writes": 0,
+    }
+    if (type(capture_complete) is not bool or not capture_complete
+            or type(captures) is not tuple or not 1 <= len(captures) <= MAX_SESSION_PAIRS):
+        return core
+    seen = set()
+    reuse = matches = controls = violations = 0
+    protocol = None
+    for raw in captures:
+        try:
+            obj = _decode_capture(raw)
+        except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
+            return core
+        outcome = assess_transcript(obj)
+        if outcome["status"] == "INPUT_REJECTED_NO_GO":
+            return core
+        if protocol is None:
+            protocol = outcome["protocol_revision"]
+        elif protocol != outcome["protocol_revision"]:
+            return core
+        ident = obj["request"]["id"]
+        key = (type(ident), ident)
+        reuse += key in seen
+        seen.add(key)
+        matches += outcome["status"] == "CONTRACT_MATCH"
+        controls += outcome["status"] == "CONTROL_ONLY"
+        violations += outcome["status"] == "CONTRACT_VIOLATION"
+    return {**core,
+            "status": ("SESSION_CONTRACT_VIOLATION" if reuse or violations
+                       else "SESSION_CONTROL_ONLY_REVIEW" if controls
+                       else "SESSION_FIXTURE_CONTRACT_MATCH"),
+            "pair_count": len(captures), "contract_matches": matches,
+            "control_only": controls, "violations": violations,
+            "request_id_reuse": reuse}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="UCIE offline MCP prompts/get wire checker")
     group = parser.add_mutually_exclusive_group(required=True)
@@ -230,11 +318,7 @@ def main(argv: list[str] | None = None) -> int:
             report = _receipt("UNSPECIFIED", "UNSPECIFIED",
                               "INPUT_REJECTED_NO_GO", "INPUT_TOO_LARGE")
         else:
-            try:
-                obj = json.loads(data.decode("utf-8"))
-            except (UnicodeError, ValueError):
-                obj = None
-            report = assess_transcript(obj)
+            report = assess_raw_transcript(data)
         exit_code = 0 if report["status"] in ("CONTRACT_MATCH", "CONTROL_ONLY") else 2
     sys.stdout.write(json.dumps(report, ensure_ascii=False, sort_keys=True) + "\n")
     return exit_code

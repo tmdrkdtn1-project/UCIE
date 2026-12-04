@@ -192,7 +192,8 @@ def _spawn(root: Path, claimed: dict) -> None:
     subprocess.Popen(
         cmd, cwd=str(root), stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        close_fds=True, env={**os.environ, "PYTHONPATH": str(root / "src")})
+        close_fds=True, creationflags=(subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0),
+        env={**os.environ, "PYTHONPATH": str(root / "src")})
 
 
 def _expire_without_claim(root: Path, *, now: datetime) -> tuple[int, int]:
@@ -329,7 +330,8 @@ def _worker(root: Path, job_id: int, token: str) -> dict:
     process = subprocess.Popen(
         cmd, cwd=str(root), stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        close_fds=True, env={**os.environ, "PYTHONPATH": str(root / "src")})
+        close_fds=True, creationflags=(subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0),
+        env={**os.environ, "PYTHONPATH": str(root / "src")})
     started = monotonic()
     timed_out = False
     try:

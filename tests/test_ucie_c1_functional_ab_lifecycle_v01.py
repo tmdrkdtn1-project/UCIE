@@ -282,6 +282,11 @@ class UCIEFunctionalABLifecycleV01Tests(unittest.TestCase):
     def test_real_source_snapshot_rehearsal_is_mocked_not_vendor_exec(self):
         (self.root / "downloaded").mkdir()
         events = []
+        self.snapshot["src/ucie_miner/ucie_v2_local_readonly_preview_v01.py"] = b"# inert V2 test marker\n"
+        real_select = ab._select
+        def observed_select(scratch, slot, hashes):
+            events.append("select " + slot)
+            return real_select(scratch, slot, hashes)
         def pretend(args, cwd, env, why):
             events.append(why)
             if why == "A/B new venv":
@@ -329,6 +334,19 @@ class UCIEFunctionalABLifecycleV01Tests(unittest.TestCase):
                     "four_pillars": list(PILLARS),
                     "four_pillar_synthetic_workflow_sha256": "9"*64,
                 })
+            if why == "B installed V2 preview check":
+                return json.dumps({
+                    "schema": health.V2_PREVIEW_SCHEMA,
+                    "status": "V2_WHEEL_PREVIEW_FUNCTIONAL_CHECK_CUSTOMER_NO_GO",
+                    "version": ab.B_VERSION, "beginner_html_sha256": "1"*64,
+                    "review_html_sha256": "2"*64, "beginner_case_count": 4,
+                    "review_graph_assets": 11, "review_shelf_assets": 6,
+                    "restored_history_entries": 2, "restored_execution_assets": 3,
+                    "disposable_recovery_verified": True, "source_coverage_complete": False,
+                    "installer_execution_attested_by_check": False, "browser_visual_qa": False,
+                    "customer_distribution_authorized": False,
+                    "operating_database_writes": 0, "network_requests": 0,
+                })
             if why == "confirm UCIE distribution absent":
                 return json.dumps({
                     "installed": False, "ucie_module_still_present": False
@@ -341,7 +359,8 @@ class UCIEFunctionalABLifecycleV01Tests(unittest.TestCase):
             return_value={"missing_first_party_imports": []}
         ), patch.object(runtime, "_copy_payload", return_value=self.snapshot), patch.object(
             full, "_run", side_effect=pretend
-        ), patch("subprocess.run", side_effect=AssertionError("NO REAL PIP")), patch(
+        ), patch.object(ab, "_select", side_effect=observed_select), patch(
+            "subprocess.run", side_effect=AssertionError("NO REAL PIP")), patch(
             "urllib.request.urlopen", side_effect=AssertionError("NO NETWORK")
         ):
             receipt = ab.run_once(self.root, ab.CONSENT)
@@ -352,6 +371,8 @@ class UCIEFunctionalABLifecycleV01Tests(unittest.TestCase):
         self.assertTrue(receipt["disposable_venvs_source_and_wheels_removed"])
         self.assertFalse(receipt["customer_distribution_authorized"])
         self.assertIn("B-only installed four-pillar self-check", events)
+        self.assertLess(events.index("B installed V2 preview check"), events.index("select B"))
+        self.assertEqual(receipt["evidence"]["V2_installed_preview_check"]["review_graph_assets"], 11)
         self.assertEqual(events.count("disposable UCIE product pip uninstall"), 2)
         self.assertEqual(events.count("A/B four-pillar installed CLI"), 3)
         self.assertTrue((self.root / ab.RECEIPT).is_file())
@@ -415,6 +436,233 @@ class UCIEFunctionalABLifecycleV01Tests(unittest.TestCase):
         print("UCIE_C1_FUNCTIONAL_AB_READINESS=" + state["readiness"])
         self.assertFalse(state["customer_distribution_authorized"])
         self.assertEqual(state["subprocesses_executed"], 0)
+
+
+
+
+class UCIEV2WheelConsumerTests(unittest.TestCase):
+    def test_installed_health_cli_dispatch_and_missing_distribution(self):
+        for option, selected, unused in (
+                ("--self-check", "run_installed_self_check", "run_installed_v2_preview_check"),
+                ("--v2-preview-check", "run_installed_v2_preview_check", "run_installed_self_check")):
+            out = io.StringIO()
+            with patch.object(health, selected, return_value={"mode": option}) as chosen, patch.object(
+                    health, unused, side_effect=AssertionError("wrong mode")), redirect_stdout(out):
+                self.assertEqual(health.main([option]), 0)
+            chosen.assert_called_once_with()
+            self.assertEqual(json.loads(out.getvalue()), {"mode": option})
+        out = io.StringIO()
+        with patch.object(health, "version", side_effect=health.PackageNotFoundError("fixture")), redirect_stdout(out):
+            self.assertEqual(health.main(["--v2-preview-check"]), 2)
+        self.assertFalse(json.loads(out.getvalue())["customer_distribution_authorized"])
+
+    def test_actual_v2_source_wheel_consumer(self):
+        """Real first-party wheel import and offline pip lifecycle, no vendor dependencies."""
+        import subprocess
+        import os
+        import venv
+        # Test-owned source root only, not D:/UCIE or an arbitrary input path.
+        src = Path(health.__file__).resolve().parents[1]
+        self.assertEqual(src.name, "src")
+        with TemporaryDirectory(prefix="UCIE_V2_WHEEL_CONSUMER_") as tmp:
+            root = Path(tmp).resolve()
+            checkout = root / "UCIE"
+            (checkout / ".git").mkdir(parents=True)
+            (checkout / "src").mkdir()
+            count = total = 0
+            for pkg in runtime.PACKAGES:
+                origin = src / pkg
+                self.assertFalse(origin.is_symlink())
+                for path in origin.rglob("*.py"):
+                    self.assertFalse(any(p.is_symlink() or getattr(p, "is_junction", lambda: False)()
+                                         for p in (path, *path.parents) if p.is_relative_to(origin)))
+                    self.assertTrue(path.is_file())
+                    size = path.stat().st_size
+                    count += 1
+                    total += size
+                    self.assertLessEqual(count, runtime.MAX_SOURCE_FILES)
+                    self.assertLessEqual(total, runtime.MAX_SOURCE_BYTES)
+                    self.assertLessEqual(size, runtime.MAX_FILE_BYTES)
+                    raw = path.read_bytes()
+                    self.assertEqual(len(raw), size)
+                    dest = checkout / "src" / path.relative_to(src)
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_bytes(raw)
+            graph = runtime.inspect_static_runtime_closure(checkout)
+            source = {name: (checkout / name).read_bytes()
+                      for name in graph["all_first_party_python_source_files"]}
+            a, b = ab._two_sources(source)
+            out = root / "wheel"
+            out.mkdir()
+            wheel = full._build_first_party_wheel(out, b, version=ab.B_VERSION)
+            pin = sha256(wheel.read_bytes()).hexdigest()
+            proof = ab._verified_wheel(wheel, b, ab.B_VERSION, pin)
+            self.assertTrue(proof["source_code_bytes_match"])
+            # Isolated venv without pip. Import the verified wheel directly;
+            # no third-party dependencies or package installation are implied.
+            isolated = root / "recipient_venv"
+            venv.EnvBuilder(with_pip=False, system_site_packages=False,
+                            symlinks=False).create(isolated)
+            python = isolated / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+            runner = (
+                "import json,sys,pathlib\n"
+                "wheel=sys.argv[1]\n"
+                "assert sys.prefix!=sys.base_prefix\n"
+                "sys.path.insert(0,wheel)\n"
+                "from ucie_miner.customer_installed_health_v01 import run_installed_v2_preview_check\n"
+                "result=run_installed_v2_preview_check()\n"
+                "for key,module in tuple(sys.modules.items()):\n"
+                " if key=='ucie_miner' or key.startswith('ucie_miner.'):\n"
+                "  assert pathlib.Path(module.__file__).is_relative_to(pathlib.Path(wheel)), key\n"
+                "print(json.dumps(result,sort_keys=True))\n"
+            )
+            env = {k:v for k,v in os.environ.items()
+                   if k in ("PATH", "SystemRoot", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "HOME")}
+            p = subprocess.run([str(python), "-I", "-B", "-X", "utf8", "-c", runner, str(wheel)],
+                               cwd=root, env=env, capture_output=True, timeout=90,
+                               creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+            self.assertEqual(p.returncode, 0, p.stderr.decode("utf-8", "replace")[-3000:])
+            report = json.loads(p.stdout)
+            self.assertEqual(report["beginner_case_count"], 4)
+            self.assertEqual(report["review_graph_assets"], 11)
+            self.assertEqual(report["restored_execution_assets"], 3)
+            self.assertFalse(report["installer_execution_attested_by_check"])
+            self.assertFalse(report["customer_distribution_authorized"])
+            with patch.object(full, "_run", return_value=json.dumps(report)):
+                self.assertEqual(ab._smoke_v2_preview(python, root, env), report)
+            for key, value in (("customer_distribution_authorized", True),
+                               ("review_graph_assets", 8),
+                               ("beginner_html_sha256", "bad"),
+                               ("disposable_recovery_verified", False)):
+                with patch.object(full, "_run", return_value=json.dumps({**report, key:value})):
+                    with self.assertRaises(ab.ABRehearsalError):
+                        ab._smoke_v2_preview(python, root, env)
+            self.assertEqual(sha256(wheel.read_bytes()).hexdigest(), pin)
+            print("UCIE_V2_WHEEL_CONSUMER=" + json.dumps({
+                "wheel_sha256": pin, "source_modules": proof["file_count"],
+                "isolated_venv": True, "wheel_import_only": True,
+                "report": report}, sort_keys=True))
+            # Native first-party-only pip exercise. No external wheelhouse,
+            # dependency download, owner venv, scheduler or service operation.
+            self._exercise_pip_lifecycle(root, a, b, wheel, pin, env, report)
+
+    def _exercise_pip_lifecycle(self, root, a, b, wheel_b, hash_b, env, direct_report):
+        import os
+        import subprocess
+        import venv
+        from ucie_miner import ucie_v2_library_revision_ledger_v01 as ledger
+        from ucie_miner import ucie_v2_transfer_knowledge_evolution_v01 as evolution
+        out_a = root / "wheel_a"
+        out_a.mkdir()
+        wheel_a = full._build_first_party_wheel(out_a, a, version=ab.A_VERSION)
+        hash_a = sha256(wheel_a.read_bytes()).hexdigest()
+        ab._verified_wheel(wheel_a, a, ab.A_VERSION, hash_a)
+        self.assertNotEqual(hash_a, hash_b)
+        self.assertNotIn(ab.B_SOURCE, a)
+        self.assertIn(ab.B_SOURCE, b)
+        recipient = root / "pip_recipient"
+        # ensurepip uses CPython's bundled local pip. No vendor wheels.
+        venv.EnvBuilder(with_pip=True, system_site_packages=False,
+                        symlinks=False).create(recipient)
+        python = recipient / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        self.assertTrue(python.is_file())
+        env = dict(env)
+        env["PIP_CONFIG_FILE"] = os.devnull
+        env["PIP_DISABLE_PIP_VERSION_CHECK"] = "1"
+
+        def run(*args):
+            p = subprocess.run([str(python), "-I", "-B", "-X", "utf8", *args],
+                               cwd=root, env=env, capture_output=True, timeout=60,
+                               creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+            self.assertEqual(p.returncode, 0, p.stderr.decode("utf-8", "replace")[-2500:])
+            return p.stdout
+
+        identity = json.loads(run("-c",
+            "import json,sys,sysconfig;print(json.dumps([sys.prefix,sys.base_prefix,"
+            "sysconfig.get_path('purelib'),sys.flags.isolated]))"))
+        self.assertEqual(Path(identity[0]).resolve(), recipient.resolve())
+        self.assertNotEqual(identity[0], identity[1])
+        self.assertEqual(identity[3], 1)
+        site = Path(identity[2]).resolve()
+        self.assertTrue(site.is_relative_to(recipient.resolve()))
+        store = root / "user_data" / "ucie_v2_review_store"
+        store.mkdir(parents=True)
+        (store / ledger.STORE_MARKER).write_text(ledger.STORE_MARKER_VALUE, encoding="utf-8")
+        initial = ledger.read_paired_review_archive(store)
+        current = ledger.attach_execution_asset_snapshot(initial)
+        ledger.write_paired_review_archive(store, current,
+            expected_previous_sha256=initial["content_sha256"], approve_write=True)
+        def data_bytes():
+            return {p.name: p.read_bytes() for p in store.iterdir() if p.is_file()}
+        before = data_bytes()
+        self.assertEqual(ledger.read_paired_review_archive(store), current)
+        stages = []
+
+        def verify_data():
+            self.assertEqual(data_bytes(), before)
+            self.assertEqual(ledger.read_paired_review_archive(store), current)
+
+        def install(label, wheel, pin, payload, version):
+            self.assertEqual(sha256(wheel.read_bytes()).hexdigest(), pin)
+            req = root / (label + ".txt")
+            req.write_text(wheel.as_uri() + " --hash=sha256:" + pin + "\n", encoding="ascii")
+            run("-m", "pip", "--isolated", "install", "--no-index", "--no-deps",
+                "--require-hashes", "--only-binary=:all:", "--no-cache-dir", "--no-input",
+                "--no-compile", "--disable-pip-version-check", "-r", str(req))
+            observed = json.loads(run("-c", ab.VERSION_PROBE))
+            self.assertEqual(observed["version"], version)
+            self.assertEqual(Path(observed["prefix"]).resolve(), recipient.resolve())
+            self.assertTrue(observed["isolated"])
+            self.assertIs(observed["b_only_health_present"], version == ab.B_VERSION)
+            expected = {n[4:]: raw for n, raw in payload.items()
+                        if n.startswith(("src/ucie_miner/", "src/ucie_public/")) and n.endswith(".py")}
+            actual = {p.relative_to(site).as_posix() for pkg in runtime.PACKAGES
+                      for p in (site / pkg).rglob("*.py")}
+            self.assertEqual(actual, set(expected))
+            for name, raw in expected.items():
+                self.assertEqual((site / name).read_bytes(), raw)
+            if version == ab.B_VERSION:
+                result = json.loads(run("-m", "ucie_miner.customer_installed_health_v01",
+                                        "--v2-preview-check"))
+                self.assertEqual(result, direct_report)
+            else:
+                probe = (
+                    "import json,pathlib,sysconfig\n"
+                    "from hashlib import sha256\n"
+                    "from ucie_miner import ucie_v2_local_readonly_preview_v01 as p\n"
+                    "assert pathlib.Path(p.__file__).resolve().is_relative_to("
+                    "pathlib.Path(sysconfig.get_path('purelib')).resolve())\n"
+                    "print(json.dumps({'beginner_html_sha256':sha256("
+                    "p.render_beginner_start_page().encode('utf-8')).hexdigest()}))\n"
+                )
+                result = json.loads(run("-c", probe))
+                self.assertEqual(result["beginner_html_sha256"], direct_report["beginner_html_sha256"])
+            verify_data()
+            stages.append({"stage": label, "version": version,
+                           "installed_source_files": len(expected),
+                           "wheel_sha256": pin, "review_store_preserved": True})
+
+        install("install_A", wheel_a, hash_a, a, ab.A_VERSION)
+        install("upgrade_B", wheel_b, hash_b, b, ab.B_VERSION)
+        install("rollback_A", wheel_a, hash_a, a, ab.A_VERSION)
+        run("-m", "pip", "--isolated", "uninstall", "--yes", full.FIRST_PARTY_NAME,
+            "--disable-pip-version-check")
+        absent = json.loads(run("-c", ab.ABSENCE_PROBE))
+        self.assertEqual(absent, {"installed": False, "ucie_module_still_present": False})
+        self.assertFalse(any((site / pkg).exists() for pkg in runtime.PACKAGES))
+        verify_data()
+        stages.append({"stage": "uninstall", "distribution_and_packages_absent": True,
+                       "review_store_preserved": True})
+        install("reinstall_B", wheel_b, hash_b, b, ab.B_VERSION)
+        self.assertEqual(ledger.read_paired_review_archive(store)["execution_asset_snapshot"],
+                         evolution.build_execution_asset_snapshot())
+        print("UCIE_V2_NATIVE_FIRST_PARTY_PIP_LIFECYCLE=" + json.dumps({
+            "schema": "UCIE_C1_FIRST_PARTY_PIP_LIFECYCLE_V01",
+            "stages": stages, "review_store_sha256": current["content_sha256"],
+            "first_party_pip_install_executed": True,
+            "external_dependencies_installed": False, "pip_check_attested": False,
+            "signed_commit_releases": False, "second_host_verified": False,
+            "customer_distribution_authorized": False}, sort_keys=True))
 
 
 if __name__ == "__main__":

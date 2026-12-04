@@ -287,6 +287,174 @@ def exercise_disposable_lifecycle(root: Path) -> dict:
     }
 
 
+
+
+def exercise_v2_review_store_recovery() -> dict:
+    """Rehearse old/new review formats on real disposable files, not installs.
+
+    No caller-provided paths, bytes, customer content or runtime database.
+    A code rollback must not silently expose an old reader to a newer archive
+    or restore an old data snapshot over post-upgrade review history.
+    """
+    from . import ucie_v2_library_revision_ledger_v01 as ledger
+    from . import ucie_v2_feedback_registry_v01 as feedback
+    from . import ucie_v2_original_library_assets_v01 as assets
+    from . import ucie_v2_b5_comparison_contract_v01 as study
+    from . import ucie_v2_revision_impact_v01 as impact
+
+    records = tuple({
+        "study_id": study.STUDY_ID, "case_id": study.CASE_ID,
+        "anonymous_trial_token": "F01", "method": method,
+        "cohort": "FIRST_TIME_CODER", "first_safe_action_time_ms": 900,
+        "correct_safe_action": True, "false_version_or_rights_claim": False,
+        "evidence_detail_found": False, "origin": study.SYNTHETIC_ORIGIN,
+    } for method in study.METHODS)
+    first_bundle = assets.assemble_original_library_assets(records, ())
+    pin = impact.PINS["doc:git/git"]
+    changed = assets.assemble_original_library_assets(records, ({
+        "source_id": "doc:git/git", "previous_pin": pin,
+        "candidate_pin": ("0" if pin[0] != "0" else "1") + pin[1:],
+    },))
+
+    def create(parent):
+        parent.mkdir()
+        store = parent / "ucie_v2_review_store"
+        store.mkdir()
+        (store / ledger.STORE_MARKER).write_text(
+            ledger.STORE_MARKER_VALUE, encoding="utf-8")
+        return store
+
+    def raw_files(store):
+        # All directories are owned, fresh, private scratch subdirectories.
+        names = {p.name for p in store.iterdir()}
+        allowed = {ledger.STORE_MARKER, ledger.STORE_FILENAME, ledger.PAIRED_FILENAME}
+        if not names <= allowed or ledger.STORE_MARKER not in names:
+            raise ComponentLifecycleError("unexpected recovery files or active writer")
+        payload = {}
+        for name in sorted(names):
+            path = store / name
+            if (path.is_symlink() or getattr(path, "is_junction", lambda: False)()
+                    or not path.is_file() or path.stat().st_nlink != 1
+                    or path.stat().st_size > ledger.MAX_PAIRED_BYTES):
+                raise ComponentLifecycleError("unsafe recovery preimage")
+            payload[name] = path.read_bytes()
+        return payload
+
+    def copy_verified(source, destination, *, paired):
+        reader = (ledger.read_paired_review_archive if paired
+                  else ledger.read_review_store)
+        expected = reader(source)
+        before = raw_files(source)
+        if set(p.name for p in destination.iterdir()) != {ledger.STORE_MARKER}:
+            raise ComponentLifecycleError("restore target not empty")
+        for name, raw in before.items():
+            if name == ledger.STORE_MARKER:
+                if (destination / name).read_bytes() != raw:
+                    raise ComponentLifecycleError("store marker mismatch")
+            else:
+                with (destination / name).open("xb") as handle:
+                    handle.write(raw)
+                    handle.flush()
+                    import os
+                    os.fsync(handle.fileno())
+        if (raw_files(destination) != before or raw_files(source) != before
+                or reader(source) != expected or reader(destination) != expected):
+            raise ComponentLifecycleError("recovery byte or semantic readback mismatch")
+        return sha256(_canon({name: sha256(raw).hexdigest()
+                              for name, raw in before.items()})).hexdigest()
+
+    with tempfile.TemporaryDirectory(prefix="UCIE_V2_DATA_RECOVERY_FIXTURE_") as tmp:
+        scratch = Path(tmp).resolve()
+        current = create(scratch / "current")
+        old_backup = create(scratch / "old_backup")
+        new_backup = create(scratch / "new_backup")
+        restored = create(scratch / "restored")
+        damaged = create(scratch / "damaged")
+        h0 = ledger.new_review_history()
+        h1 = ledger.append_review_bundle(h0, first_bundle)
+        ledger.write_review_store(current, h1,
+            expected_previous_sha256=h0["content_sha256"], approve_write=True)
+        old_hash = copy_verified(current, old_backup, paired=False)
+        old_bytes = raw_files(old_backup)
+
+        initial = ledger.read_paired_review_archive(current)
+        upgraded = ledger.attach_execution_asset_snapshot(initial)
+        upgraded = ledger.extend_paired_review_archive(upgraded, h1,
+            feedback.append_feedback_evidence(h1, feedback.empty_feedback_registry(h1),
+                                             execute_synthetic=True))
+        ledger.write_paired_review_archive(current, upgraded,
+            expected_previous_sha256=initial["content_sha256"], approve_write=True)
+        h2 = ledger.append_review_bundle(h1, changed)
+        latest = ledger.extend_paired_review_archive(upgraded, h2,
+            feedback.empty_feedback_registry(h2))
+        ledger.write_paired_review_archive(current, latest,
+            expected_previous_sha256=upgraded["content_sha256"], approve_write=True)
+        latest_hash = copy_verified(current, new_backup, paired=True)
+        new_bytes = raw_files(new_backup)
+        if (latest_hash == old_hash or h1["record_count"] != 1
+                or h2["record_count"] != 2 or raw_files(old_backup) != old_bytes):
+            raise ComponentLifecycleError("old/new data generation mismatch")
+
+        # The real legacy reader still sees its old prefix. Never call this
+        # successful rollback or replace current data with that old backup.
+        legacy = ledger.read_review_store(current)
+        stale_legacy = legacy["events"] != latest["history"]["events"]
+        if not stale_legacy:
+            raise ComponentLifecycleError("stale old reader control not detected")
+        before = raw_files(current)
+        rollback_rejected = False
+        try:
+            ledger.write_paired_review_archive(current, initial,
+                expected_previous_sha256=latest["content_sha256"], approve_write=True)
+        except ledger.ReviewHistoryError:
+            rollback_rejected = True
+        if not rollback_rejected or raw_files(current) != before:
+            raise ComponentLifecycleError("destructive rollback not rejected")
+
+        copy_verified(new_backup, damaged, paired=True)
+        bad = damaged / ledger.PAIRED_FILENAME
+        bad.write_bytes(b'{"schema":1,"schema":2}')
+        rejected = False
+        try:
+            ledger.read_paired_review_archive(damaged)
+        except ledger.ReviewHistoryError:
+            rejected = True
+        if not rejected or raw_files(new_backup) != new_bytes:
+            raise ComponentLifecycleError("corruption control or backup drift")
+        restored_hash = copy_verified(new_backup, restored, paired=True)
+        actual = ledger.read_paired_review_archive(restored)
+        if (restored_hash != latest_hash or actual != latest
+                or actual["registries"] != latest["registries"]
+                or actual["execution_asset_snapshot"] != latest["execution_asset_snapshot"]
+                or raw_files(current) != before or raw_files(old_backup) != old_bytes):
+            raise ComponentLifecycleError("restore did not preserve current review data")
+        result = {
+            "schema": "UCIE_C1_V2_REVIEW_STORE_RECOVERY_FIXTURE_V01",
+            "status": "DISPOSABLE_REVIEW_FORMAT_RECOVERY_VERIFIED_CUSTOMER_NO_GO",
+            "old_history_entries": h1["record_count"],
+            "restored_history_entries": actual["history"]["record_count"],
+            "restored_registry_heads": len(actual["registries"]),
+            "restored_execution_assets": len(actual["execution_asset_snapshot"]["assets"]),
+            "old_backup_sha256": old_hash, "latest_backup_sha256": latest_hash,
+            "restored_backup_sha256": restored_hash,
+            "old_reader_stale_detected": stale_legacy,
+            "destructive_rollback_rejected": rollback_rejected,
+            "corrupt_archive_rejected": rejected,
+            "latest_backup_byte_and_semantic_restore_verified": True,
+            "original_and_legacy_backup_unchanged": True,
+            "source_distinct_customer_installers_executed": False,
+            "actual_customer_data_migrated": False,
+            "power_loss_recovery_verified": False,
+            "customer_distribution_authorized": False,
+            "network_requests": 0, "operating_database_writes": 0,
+            "task_scheduler_changes": 0,
+        }
+    result["disposable_tree_removed"] = not scratch.exists()
+    if not result["disposable_tree_removed"]:
+        raise ComponentLifecycleError("disposable recovery tree not removed")
+    return result
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="UCIE fixed first-party complete component C0/C1 preview"
