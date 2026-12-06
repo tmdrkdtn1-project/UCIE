@@ -176,7 +176,13 @@ class BaseB6Tests(unittest.TestCase):
         self.save_prior(self.prior())
         with patch.object(self.entry,"os",SimpleNamespace(name="nt")), \
              patch.object(self.entry,"Path") as path:
-            path.return_value.resolve.return_value=self.root
+            # Both sides of the production comparison are canonical paths.
+            # Windows runner temporary paths may include aliases/junctions.
+            canonical_root = self.root.resolve()
+            path.return_value.resolve.return_value = canonical_root.parent / "wrong-root"
+            with self.assertRaisesRegex(ValueError, "UCIE_OWNER_HOURLY_ROOT_HOLD"):
+                self.entry._owner_hourly_provenance(self.root)
+            path.return_value.resolve.return_value = canonical_root
             self.assertEqual(self.entry._owner_hourly_provenance(self.root),OPERATION)
             with closing(sqlite3.connect(queue)) as c,c:
                 c.execute("INSERT INTO jobs VALUES('PUBLIC_INCREMENTAL_MINING','PENDING')")
