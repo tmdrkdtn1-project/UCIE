@@ -12,6 +12,15 @@ SCHEMA = "UCIE_SHARED_CORE_DEPENDENTS_OPT_IN_V01"
 OP_RECEIPT = "public_miner_base_recovery_once_v01.json"
 
 
+def owner_runtime_requires_authority(root):
+    """Protect both existing B6 owner launch roots; grant no relocation."""
+    resolved = Path(root).resolve()
+    return resolved in (
+        Path("D:/UCIE").resolve(),
+        Path("D:/UCIE_PROJECT/UCIE").resolve(),
+    )
+
+
 def approved(root, role):
     root = Path(root)
     runtime = root / "runtime"

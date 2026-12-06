@@ -135,6 +135,11 @@ def _schedule(root: Path, *, now: datetime) -> dict:
             known[row["kind"]] = row
         from .p11_closed_loop import enabled as p11_enabled
         p11_on = p11_enabled(root)
+        # An old P11 marker cannot authorize rearming the operating worker.
+        # Synthetic roots keep the original scheduler fixture contract.
+        from .shared_core_authority import approved, owner_runtime_requires_authority
+        if p11_on and owner_runtime_requires_authority(root):
+            p11_on = approved(root, "p11")
         for kind, minutes in KIND_INTERVALS_MINUTES:
             if kind in P11_KINDS and not p11_on:
                 continue
@@ -257,18 +262,30 @@ def dispatch_tick(root: Path, *, now: datetime | None = None,
     }
 
 
-def _safe_handler(root: Path, kind: str) -> bool:
+def _safe_handler(root: Path, kind: str, *, public_receipt=None) -> bool:
     """Strict read-only first-party work, no public GET or dataset training."""
     if kind not in PERIODS:
         raise RuntimePipelineError("unauthorized task kind")
     if kind == "PUBLIC_INCREMENTAL_MINING":
         from .p11_closed_loop import collect_one
-        return collect_one(root)["status"] in (
+        receipt = collect_one(root)
+        if public_receipt is not None:
+            public_receipt.update(status=receipt["status"],
+                public_api_gets_this_call=receipt.get("public_api_gets_this_call"))
+        # A budget/owner hold is a safe zero-GET outcome, not evidence that
+        # a public request succeeded. Keep the existing job completion API.
+        return receipt["status"] in (
             "P11_PUBLIC_HASH_METADATA_STAGED_UNVERIFIED",
             "P11_RATE_WINDOW_NOT_DUE",
             "P11_UPSTREAM_RATE_PAUSED_NO_GET",
+            "P11_SHARED_CORE_WAIT_NO_GET",
+            "P11_SHARED_CORE_OWNER_HOLD_NO_GET",
         )
     if kind == "EXPERIENCE_CLOSED_LOOP":
+        from .shared_core_authority import approved, owner_runtime_requires_authority
+        if owner_runtime_requires_authority(root):
+            if not approved(root, "p11"):
+                return True  # safe no-work; do not rearm the old P11 hold
         from .p11_closed_loop import learn_one
         return learn_one(root)["status"] in (
             "P11_FIRST_PARTY_EXPERIENCE_RECORDED_NO_GO",
@@ -401,12 +418,19 @@ def main() -> int:
         else:
             if args.kind is None or args.job_id or args.lease_token:
                 raise RuntimePipelineError("execute requires only approved kind")
+            public = {}
+            if args.kind == "PUBLIC_INCREMENTAL_MINING":
+                ok = _safe_handler(args.ucie_root, args.kind, public_receipt=public)
+                if type(public.get("public_api_gets_this_call")) is not int or public["public_api_gets_this_call"] not in (0,1):
+                    raise RuntimePipelineError("invalid P11 transport receipt")
+            else:
+                ok = _safe_handler(args.ucie_root, args.kind)
             out = {
                 "schema": SCHEMA,
-                "status": ("HANDLER_READ_ONLY_SUCCESS" if
-                           _safe_handler(args.ucie_root, args.kind) else
+                "status": ("HANDLER_READ_ONLY_SUCCESS" if ok else
                            "HANDLER_DEPENDENCY_NOT_READY"),
-                "kind": args.kind, "network_requests": 0,
+                "kind": args.kind, "network_requests": public.get("public_api_gets_this_call", 0),
+                **({"public_collector_status": public["status"]} if public else {}),
                 "operating_db_writes": 0, "auto_promoted": False,
             }
     except (RuntimePipelineError, queue.PendingQueueError,

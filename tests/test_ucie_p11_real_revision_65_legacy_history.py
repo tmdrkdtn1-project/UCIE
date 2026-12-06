@@ -79,6 +79,19 @@ class P11PinnedActualPublicRevisionHistoryTests(unittest.TestCase):
                     "tags,observed_at,reviewed) VALUES(?,?,?,?,?,?,?,1)",
                     (SOURCES[0], number, earlier, "a" * 40,
                      f"{n:064x}", '["CRASH"]', earlier))
+                # Valid synthetic legacy receipts use the original canonical
+                # identity; fabricated digest strings no longer qualify.
+                receipt = {
+                    "source": SOURCES[0], "pr_number": number,
+                    "merge_sha": "a" * 40, "title_sha256": f"{n:064x}",
+                    "recipe_id": trial["recipe_id"],
+                    "workload_sha256": trial["workload_sha256"],
+                    "exact_equal": True, "baseline_ops": trial["baseline_operations"],
+                    "candidate_ops": trial["candidate_operations_including_setup"],
+                    "review_status": "SYNTHETIC_UNVERIFIED_PROMISING",
+                }
+                receipt_sha = sha256(json.dumps(receipt, sort_keys=True,
+                    separators=(",", ":"), ensure_ascii=True).encode("ascii")).hexdigest()
                 conn.execute(
                     "INSERT INTO experience"
                     "(source,pr_number,recipe,workload,baseline_ops,"
@@ -88,7 +101,7 @@ class P11PinnedActualPublicRevisionHistoryTests(unittest.TestCase):
                     (SOURCES[0], number, "ENGINE_INCREMENTAL_BUILD", 128,
                      trial["baseline_operations"],
                      trial["candidate_operations_including_setup"],
-                     "SYNTHETIC_UNVERIFIED_PROMISING", earlier, f"{n:064x}"))
+                     "SYNTHETIC_UNVERIFIED_PROMISING", earlier, receipt_sha))
             conn.commit()
         state = p11.status(self.root)
         self.assertEqual(state["first_party_experiences"], 65)
@@ -133,8 +146,8 @@ class P11PinnedActualPublicRevisionHistoryTests(unittest.TestCase):
             first = p11.learn_one(self.root, now=OBSERVED + timedelta(seconds=1))
             second = p11.learn_one(self.root, now=OBSERVED + timedelta(seconds=2))
             self.assertEqual(first["recipe"], "ENGINE_INCREMENTAL_BUILD")
-            self.assertEqual(first["workload"], 512)  # 65 prior passes -> 512
-            self.assertEqual(second["workload"], 128)  # 66 prior passes -> 128
+            self.assertEqual(first["workload"], 256)  # 128 covered; test unseen cell
+            self.assertEqual(second["workload"], 512)  # complete unseen nominal cells
             for result in (first, second):
                 self.assertEqual(result["improvement_review_records_written"], 1)
                 self.assertTrue(result["exact_result_equivalence"])
@@ -179,6 +192,17 @@ class P11PinnedActualPublicRevisionHistoryTests(unittest.TestCase):
         # separate *PR identities* are not proof of distinct fixes.
         self.assertIn("GH-160930", PUBLIC[1][2])
         self.assertFalse(summary["production_algorithm_changed"])
+
+    def test_unlinked_legacy_receipt_blocks_new_experiment(self):
+        self._seed_65_synthetic_historical_experiences()
+        with closing(sqlite3.connect(self.root / "runtime" / p11.DB_NAME)) as conn, conn:
+            conn.execute("UPDATE experience SET receipt_sha256=? WHERE pr_number=900001", ("0"*64,))
+        p11.collect_one(self.root, now=OBSERVED, fetch=lambda _: [_public_metadata(PUBLIC[0])])
+        with self.assertRaisesRegex(p11.P11Error, "history linkage"):
+            p11.learn_one(self.root, now=OBSERVED+timedelta(seconds=1))
+        self.assertEqual(p11.status(self.root)["first_party_experiences"], 65)
+        self.assertEqual(p11.status(self.root)["improvement_review_record_count"], 0)
+        self.assertEqual(p11.status(self.root)["awaiting_synthetic_experiment"], 1)
 
     def test_forged_real_revision_identity_is_rejected_without_learning(self):
         base = _public_metadata(PUBLIC[0])
