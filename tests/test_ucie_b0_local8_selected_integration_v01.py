@@ -17,6 +17,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 ROOT = Path(__file__).resolve().parents[1]
+ENTRYPOINT = ROOT / "scripts" / "public_miner_cycle.py"
 sys.path.insert(0, str(ROOT / "src"))
 
 from ucie_miner.worker import run_cycle
@@ -138,7 +139,7 @@ class TestUCIEB0Local8SelectedIntegration(unittest.TestCase):
         # Compile only the trusted nested CLI function AST; this bypasses
         # Windows D:/UCIE host guards without invoking the CLI module at
         # import time in Linux/Windows CI. It runs no external collectors.
-        script = ROOT / "scripts" / "public_miner_cycle.py"
+        script = ENTRYPOINT
         tree = ast.parse(script.read_text(encoding="utf-8-sig"))
         main = next(
             x for x in tree.body
@@ -152,6 +153,16 @@ class TestUCIEB0Local8SelectedIntegration(unittest.TestCase):
         compiled = ast.fix_missing_locations(
             ast.Module(body=[main], type_ignores=[]))
         exec(compile(compiled, str(script), "exec"), env)
+        # The entrypoint now validates launch arguments and owner root
+        # before importing the runtime. Inject only synthetic dependencies.
+        from ucie_miner.public_discovery import (
+            classify_stage10_discovery_error, STAGE10_FAILURE_PHASES,
+        )
+        env["_require_launch_root"] = lambda root, *, relocated=False: None
+        env["_load_runtime"] = lambda root: (
+            env["run_cycle"], env["mine_once"],
+            classify_stage10_discovery_error, STAGE10_FAILURE_PHASES,
+        )
         from ucie_miner import public_hourly_staging
         staged = {
             "status": "STAGE10_UNVERIFIED_STAGED_NO_GO",
@@ -163,7 +174,7 @@ class TestUCIEB0Local8SelectedIntegration(unittest.TestCase):
                           return_value=staged):
             output = StringIO()
             with redirect_stdout(output):
-                exit_code = env["main"]()
+                exit_code = env["main"]([])
         self.assertEqual(exit_code, 0)
         printed = json.loads(output.getvalue())
         self.assertEqual(printed["stage10"]["stage17_quality_candidate_count"], 3)

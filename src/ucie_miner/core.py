@@ -223,7 +223,7 @@ def mine_once(
     rejected_count = 0
     rejected_source = None
     active_source = None
-    operation = None
+    operation = "START"
     try:
         with conn:
             # Lists can be fetched independently; every DB read/write,
@@ -248,13 +248,15 @@ def mine_once(
                 operation = "VALIDATE_PR_LIST"
                 if not isinstance(results, list) or len(results) > 20:
                     raise MiningError("malformed pull list")
-                # Review bounded PR-list windows fairly over successive UTC hours.
-                # No permanent suppression, extra GETs or added source scope.
+                # No persistent suppression list or trust change: a bounded,
+                # deterministic UTC-hour window gives later public PRs a turn.
                 from .stage3_public_window import rotating_public_pr_rows
                 results = rotating_public_pr_rows(
                     results,
                     hour_index=int(datetime.fromisoformat(observed_at).timestamp() // 3600),
-                    limit=max_new_per_source)
+                    limit=max_new_per_source,
+                )
+                per_source = 0
                 attempted_source = 0
                 for item in results:
                     operation = "VALIDATE_PR_ROW"
@@ -286,8 +288,8 @@ def mine_once(
                     try:
                         digest, tags = _classify_changes(files)
                     except MiningError as exc:
-                        # Oversized/missing patch metadata is rejected without
-                        # approving, saving or retrying the untrusted PR.
+                        # Oversized or absent public patch text is not approved evidence.
+                        # Do not increase size limits, persist this PR or hide a partial result.
                         if str(exc) != "oversized or malformed patch":
                             raise
                         rejected_count += 1
@@ -302,18 +304,19 @@ def mine_once(
                         (source, number, "https://github.com/" + source + "/pull/" + str(number),
                          merged_at, digest, json.dumps(tags), observed_at, "UNVERIFIED_CANDIDATE_ONLY"))
                     added += 1
+                    per_source += 1
                     if attempted_source >= max_new_per_source:
                         break
             active_source = None
             operation = "RECORD_RUN"
-            status = ("COLLECTED_UNVERIFIED_PARTIAL_NO_GO"
-                      if rejected_count else "COLLECTED_UNVERIFIED")
+            collection_status = ("COLLECTED_UNVERIFIED_PARTIAL_NO_GO"
+                                 if rejected_count else "COLLECTED_UNVERIFIED")
             conn.execute(
                 "INSERT INTO runs (at_utc, sources_count, added_candidates, status) VALUES (?,?,?,?)",
-                (observed_at, len(sources), added, status))
+                (observed_at, len(sources), added, collection_status))
     except MiningError as exc:
-        # Only UCIE-owned operation codes and approved public source identity.
-        # Never attach untrusted response bodies, raw exception text or secrets.
+        # Only allowlisted source identity and UCIE-owned operation label.
+        # Never add upstream text, raw URLs or exception messages to receipts.
         if active_source in PUBLIC_SOURCES:
             exc.ucie_public_source = active_source
         if operation in ("FETCH_PR_LIST", "VALIDATE_PR_LIST",
@@ -323,17 +326,15 @@ def mine_once(
         raise
     finally:
         conn.close()
-    response = {"status": status, "sources_checked": len(sources),
-                "new_candidates": added,
-                "incomplete_provenance": incomplete_provenance,
-                "public_pr_crosschecked": public_pr_crosschecked,
-                "verification_pass": 0, "production_approved": False}
+    result = {"status": collection_status, "sources_checked": len(sources),
+              "new_candidates": added, "incomplete_provenance": incomplete_provenance,
+              "public_pr_crosschecked": public_pr_crosschecked,
+              "verification_pass": 0, "production_approved": False}
     if rejected_count:
-        response.update(
-            rejected_public_pr_count=rejected_count,
-            rejected_public_source=rejected_source,
-            rejected_public_reason_code="PUBLIC_PATCH_METADATA_REJECTED")
-    return response
+        result.update(rejected_public_pr_count=rejected_count,
+                      rejected_public_source=rejected_source,
+                      rejected_public_reason_code="PUBLIC_PATCH_METADATA_REJECTED")
+    return result
 
 
 def report(repo_root: Path) -> Path:

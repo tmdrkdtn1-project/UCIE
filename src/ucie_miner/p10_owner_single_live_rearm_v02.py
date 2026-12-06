@@ -46,12 +46,15 @@ $root='D:\UCIE'
 $task=Get-ScheduledTask -TaskPath '\' -TaskName $name -ErrorAction Stop
 $info=Get-ScheduledTaskInfo -TaskPath '\' -TaskName $name -ErrorAction Stop
 $expectedExe=Join-Path $root '.venv\Scripts\python.exe'
+$windowlessExe=Join-Path $root '.venv\Scripts\pythonw.exe'
 $expectedArg='-B "' + (Join-Path $root 'scripts\internal_minute_tick.py') + '"'
 $actions=@($task.Actions)
 $triggers=@($task.Triggers)
 $actionOk=($actions.Count -eq 1 -and
-    [string]::Equals([string]$actions[0].Execute,$expectedExe,
-        [StringComparison]::OrdinalIgnoreCase) -and
+    ([string]::Equals([string]$actions[0].Execute,$expectedExe,
+        [StringComparison]::OrdinalIgnoreCase) -or
+     [string]::Equals([string]$actions[0].Execute,$windowlessExe,
+        [StringComparison]::OrdinalIgnoreCase)) -and
     [string]::Equals([string]$actions[0].Arguments,$expectedArg,
         [StringComparison]::Ordinal) -and
     [string]::Equals(([string]$actions[0].WorkingDirectory).TrimEnd('\'),
@@ -149,6 +152,7 @@ def _attest_windows_owner(root: Path) -> dict:
         ["powershell.exe", "-NoProfile", "-NonInteractive",
          "-Command", OWNER_TASK_PS],
         cwd=str(root), capture_output=True, timeout=30, check=False,
+        creationflags=(subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0),
         env={"SystemRoot": os.environ.get("SystemRoot", "C:\\Windows"),
              "PATH": os.environ.get("PATH", "")})
     if child.returncode != 0 or len(child.stdout) > 4000:

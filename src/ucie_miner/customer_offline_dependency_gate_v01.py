@@ -91,10 +91,49 @@ def _normal_name(name: str) -> str:
 
 def _entry_name(name: str) -> None:
     if (type(name) is not str or not name or name.startswith("/")
-            or chr(92) in name or chr(0) in name
-            or any(x in ("", ".", "..") for x in name.rstrip("/").split("/"))
-            or len(name) > 210):
+            or name.endswith("//") or len(name) > 210):
         raise OfflineDependencyError("unsafe wheel archive entry")
+    for part in name.rstrip("/").split("/"):
+        stem = part.split(".", 1)[0].rstrip(" ").upper()
+        if (not part or part in (".", "..") or part.endswith((".", " "))
+                or any(ord(ch) < 32 or ch in '<>:"/\\|?*' for ch in part)
+                or stem in {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+                or re.fullmatch(r"(?:COM|LPT)[1-9¹²³]", stem)):
+            raise OfflineDependencyError("unsafe Windows wheel archive entry")
+
+
+def _check_windows_member_tree(infos) -> None:
+    """Conservative Windows alias/prefix guard before RECORD validation.
+
+    Covers case-fold aliases and file-vs-directory collisions, not all
+    filesystem normalization, installer relocation or OS access controls.
+    """
+    paths = {}
+    files = set()
+    explicit = set()
+    for info in infos:
+        name = info.filename
+        _entry_name(name)
+        if info.orig_filename != name:
+            raise OfflineDependencyError("truncated ZIP filename")
+        parts = name.rstrip("/").split("/")
+        for i in range(1, len(parts)+1):
+            spelling = "/".join(parts[:i])
+            key = spelling.casefold()
+            previous = paths.get(key)
+            if previous is not None and previous != spelling:
+                raise OfflineDependencyError("Windows case alias in wheel")
+            paths[key] = spelling
+            if i < len(parts) and key in files:
+                raise OfflineDependencyError("wheel file/directory prefix collision")
+        key = "/".join(parts).casefold()
+        if key in explicit:
+            raise OfflineDependencyError("duplicate Windows archive entry")
+        explicit.add(key)
+        if not info.is_dir():
+            if any(other.startswith(key + "/") for other in paths):
+                raise OfflineDependencyError("wheel directory/file prefix collision")
+            files.add(key)
 
 
 def _inspect_wheel(path: Path) -> dict:
@@ -109,6 +148,7 @@ def _inspect_wheel(path: Path) -> dict:
             infos = archive.infolist()
             if not infos or len(infos) > MAX_ZIP_ENTRIES:
                 raise OfflineDependencyError("wheel archive entry count")
+            _check_windows_member_tree(infos)
             names = set()
             total = 0
             for info in infos:
@@ -118,8 +158,11 @@ def _inspect_wheel(path: Path) -> dict:
                 names.add(info.filename)
                 if info.flag_bits & 0x1:
                     raise OfflineDependencyError("encrypted wheel forbidden")
-                if stat.S_ISLNK(info.external_attr >> 16):
-                    raise OfflineDependencyError("wheel link forbidden")
+                kind = stat.S_IFMT(info.external_attr >> 16)
+                if (kind not in (0, stat.S_IFREG, stat.S_IFDIR)
+                        or (kind == stat.S_IFDIR and not info.is_dir())
+                        or (kind == stat.S_IFREG and info.is_dir())):
+                    raise OfflineDependencyError("wheel link or special entry forbidden")
                 if info.file_size > MAX_MEMBER_BYTES or info.compress_size > MAX_WHEEL_BYTES:
                     raise OfflineDependencyError("oversized wheel member")
                 total += info.file_size
@@ -142,11 +185,17 @@ def _inspect_wheel(path: Path) -> dict:
             text_meta = read_small(meta, 100_000).decode("utf-8")
             text_wheel = read_small(wheel_meta, 16_000).decode("utf-8")
             text_record = read_small(record, 200_000).decode("utf-8")
+            # METADATA descriptions may contain arbitrary header-like text.
+            # Interpret only the RFC-style header section, including folding.
+            from email.parser import Parser
+            def headers(text: str):
+                return Parser().parsestr(text, headersonly=True)
             def header_value(text: str, key: str) -> str | None:
-                for line in text.splitlines():
-                    if line.startswith(key + ": "):
-                        return line.split(": ", 1)[1].strip()
-                return None
+                values = headers(text).get_all(key, [])
+                values = [" ".join(str(value).splitlines()).strip() for value in values]
+                if len(values) > 1:
+                    raise OfflineDependencyError("ambiguous wheel metadata header")
+                return values[0] if values else None
             name = header_value(text_meta, "Name")
             version = header_value(text_meta, "Version")
             if (_normal_name(name or "") != _normal_name(pkg)
@@ -178,9 +227,15 @@ def _inspect_wheel(path: Path) -> dict:
                     raise OfflineDependencyError("RECORD digest mismatch")
             if recorded != {i.filename for i in infos if not i.is_dir()}:
                 raise OfflineDependencyError("RECORD omitted actual wheel members")
-            requirements = [line.split(": ", 1)[1].strip()
-                            for line in text_meta.splitlines()
-                            if line.startswith("Requires-Dist: ")]
+            requirements = [" ".join(str(value).splitlines()).strip()
+                            for value in headers(text_meta).get_all("Requires-Dist", [])]
+            # Inventory evidence only: license file contents are not reproduced.
+            # A metadata claim or file presence does not grant redistribution rights.
+            license_members = sorted(n for n in recorded if n.startswith(dist_info + "licenses/")
+                                     or (n.startswith(dist_info) and
+                                         n[len(dist_info):].upper().startswith(("LICENSE", "COPYING", "NOTICE"))))
+            license_fingerprints = [{"member": n, "sha256": sha256(archive.read(n)).hexdigest()}
+                                    for n in license_members]
             # These are observed dependency strings, NOT a resolved platform graph.
             return {
                 "name": _normal_name(pkg),
@@ -193,6 +248,8 @@ def _inspect_wheel(path: Path) -> dict:
                 "requires_dist": requirements,
                 "metadata_record_sha256_verified": True,
                 "package_code_executed": False,
+                "license_evidence_files": license_fingerprints,
+                "license_expression_declared": header_value(text_meta, "License-Expression"),
                 "license_terms_approved": False,
                 "wheel_tag_compatibility_attested": False,
                 "publisher_signature_verified": False,

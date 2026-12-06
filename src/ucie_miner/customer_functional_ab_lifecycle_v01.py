@@ -277,6 +277,34 @@ def _smoke(slot: str, child: Path, root: Path, folder: Path,
             "customer_distribution_authorized": False}
 
 
+
+def _smoke_v2_preview(child: Path, folder: Path, env: dict) -> dict:
+    """Verify a V2-capable installed B before activating its disposable slot."""
+    try:
+        report = json.loads(full._run(
+            [str(child), "-I", "-B", "-m", "ucie_miner.customer_installed_health_v01",
+             "--v2-preview-check"], folder, env, "B installed V2 preview check"))
+    except (ValueError, TypeError) as exc:
+        raise ABRehearsalError("invalid V2 preview receipt") from exc
+    if (type(report) is not dict
+            or report.get("schema") != "UCIE_C1_INSTALLED_V2_PREVIEW_CHECK_V01"
+            or report.get("status") != "V2_WHEEL_PREVIEW_FUNCTIONAL_CHECK_CUSTOMER_NO_GO"
+            or report.get("version") != B_VERSION
+            or any(type(report.get(k)) is not str or SHA.fullmatch(report[k]) is None
+                   for k in ("beginner_html_sha256", "review_html_sha256"))
+            or any(type(report.get(k)) is not int or report[k] != expected
+                   for k, expected in (("beginner_case_count", 4), ("review_graph_assets", 11),
+                                       ("review_shelf_assets", 6), ("restored_history_entries", 2),
+                                       ("restored_execution_assets", 3),
+                                       ("operating_database_writes", 0), ("network_requests", 0)))
+            or report.get("disposable_recovery_verified") is not True
+            or any(report.get(k) is not False for k in (
+                "source_coverage_complete", "installer_execution_attested_by_check",
+                "browser_visual_qa", "customer_distribution_authorized"))):
+        raise ABRehearsalError("installed V2 preview contract not satisfied")
+    return report
+
+
 def _uninstall(child: Path, folder: Path, env: dict) -> None:
     full._run([str(child), "-I", "-B", "-m", "pip", "--isolated",
                "uninstall", "--yes", full.FIRST_PARTY_NAME],
@@ -356,6 +384,11 @@ def run_once(root: Path, typed_consent: str) -> dict:
         _selected(scratch, "A", hashes)
         b_candidate = _smoke("B", slots["B"]["python"], slots["B"]["staged"],
                              slots["B"]["folder"], env)
+        # The historical A/B fixture has no V2 module. A V2-capable candidate
+        # must pass its additional actual installed check before selection.
+        v2_preview = None
+        if "src/ucie_miner/ucie_v2_local_readonly_preview_v01.py" in b_src:
+            v2_preview = _smoke_v2_preview(slots["B"]["python"], slots["B"]["folder"], env)
         _select(scratch, "B", hashes)
         _selected(scratch, "B", hashes)
         _select(scratch, "A", hashes)
@@ -373,6 +406,7 @@ def run_once(root: Path, typed_consent: str) -> dict:
             "B_first_party_modules": slots["B"]["modules"],
             "A_initial": a_initial, "B_candidate": b_candidate,
             "A_rollback": a_rollback,
+            "V2_installed_preview_check": v2_preview,
         }
     receipt = {
         "schema": SCHEMA, "status": STATE,

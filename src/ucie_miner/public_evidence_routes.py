@@ -101,7 +101,7 @@ def _safe_url(url):
     return url in {item[0] for item in DOC_ENDPOINTS.values()}
 
 
-def fetch_public_evidence(url):
+def fetch_public_evidence(url, *, core_quota=None, core_role="STAGE10"):
     """Only exact approved GET paths, no auth headers, redirects or user paths."""
     if not _safe_url(url):
         raise PublicEvidenceError("requested resource outside approved public routes")
@@ -112,6 +112,12 @@ def fetch_public_evidence(url):
         "User-Agent": "UCIE-PUBLIC-EVIDENCE/0.1",
         "X-GitHub-Api-Version": "2022-11-28",
     })
+    if core_quota is not None:
+        if is_doc:
+            raise PublicEvidenceError("non-CORE document not part of Stage10 batch")
+        from .public_discovery import _stage10_core_json_get
+        return _stage10_core_json_get(request, cap=cap, quota=core_quota,
+                                      error_type=PublicEvidenceError, role=core_role)
     opener = urllib.request.build_opener(NoRedirect)
     try:
         with opener.open(request, timeout=12) as response:

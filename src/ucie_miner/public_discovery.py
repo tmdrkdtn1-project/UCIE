@@ -106,7 +106,74 @@ def public_feed_url(source: str, page: int = 1) -> str:
     return url if page == 1 else url + f"&page={page}"
 
 
-def public_feed_get(url: str, *, observe_rate_headers=None) -> object:
+def _stage10_core_json_get(request, *, cap, quota, error_type,
+                           role="STAGE10", return_raw=False, before_http=None):
+    """The actual anonymous GET, with the common SQLite lease around I/O."""
+    from .shared_core_quota import (
+        SharedCoreQuota, CoreQuotaHold, FIELDS, STAGE10_RESERVE_FLOOR,
+    )
+    if before_http is not None and (role != "P11" or not callable(before_http)):
+        raise error_type("invalid P11 pre-HTTP callback")
+    if not isinstance(quota, SharedCoreQuota):
+        raise error_type("invalid Stage10 CORE authority")
+    try:
+        lease = quota.reserve(request.full_url, role=role)
+    except CoreQuotaHold as exc:
+        raise error_type("Stage10 CORE budget denied") from exc
+    status, headers = None, None
+    try:
+        try:
+            # After the durable lease, before any network I/O. A failed
+            # attempt-record commit consumes no HTTP and fails closed.
+            if before_http is not None:
+                before_http()
+            with urllib.request.build_opener(NoRedirect).open(
+                    request, timeout=12) as response:
+                if (response.status != 200
+                        or "json" not in response.headers.get("Content-Type", "").lower()):
+                    raise error_type("unexpected Stage10 public response")
+                raw = response.read(cap + 1)
+                if len(raw) > cap:
+                    raise error_type("Stage10 public response exceeded byte cap")
+                # Reject duplicate quota fields; a dict in synthetic tests
+                # has no get_all, whereas HTTPMessage does.
+                get_all = getattr(response.headers, "get_all", None)
+                headers = {}
+                for key in FIELDS:
+                    if get_all is not None:
+                        values = get_all(key) or []
+                        if len(values) != 1:
+                            raise error_type("ambiguous Stage10 CORE headers")
+                    headers[key] = response.headers.get(key)
+            data = json.loads(raw.decode("utf-8"))
+            status = 200
+        except urllib.error.HTTPError as exc:
+            status = int(exc.code) if type(exc.code) is int else None
+            try:
+                exc.close()
+            finally:
+                raise error_type("approved Stage10 HTTP failure") from exc
+        except (urllib.error.URLError, OSError, TimeoutError,
+                UnicodeError, json.JSONDecodeError, MiningError) as exc:
+            raise error_type("approved Stage10 response rejected") from exc
+        return (raw if return_raw else data)
+    finally:
+        try:
+            final = quota.complete(lease, status_code=status,
+                                   headers=headers if status == 200 else None)
+            if status == 200 and (final.get("phase") != "READY"
+                    or type(final.get("remaining_estimate")) is not int
+                    or final["remaining_estimate"] < STAGE10_RESERVE_FLOOR):
+                # A different client on this IP may consume the reserve.
+                # Stop Stage10 immediately without misclassifying BASE's
+                # still-valid READY observation as a sticky HTTP failure.
+                raise error_type("Stage10 CORE response quota unsafe")
+        except CoreQuotaHold as exc:
+            raise error_type("Stage10 CORE finalization unsafe") from exc
+
+
+def public_feed_get(url: str, *, observe_rate_headers=None,
+                    core_quota=None, core_role="STAGE10", before_http=None) -> object:
     """Anonymous exact-URL GET; never follow redirects or remote instructions."""
     if (not isinstance(url, str) or url not in {
             public_feed_url(source, page)
@@ -118,6 +185,14 @@ def public_feed_get(url: str, *, observe_rate_headers=None) -> object:
         "X-GitHub-Api-Version": "2022-11-28",
         "User-Agent": "UCIE-PUBLIC-INTELLIGENCE/0.1",
     }, method="GET")
+    if core_quota is not None:
+        if observe_rate_headers is not None:
+            raise DiscoveryError("shared CORE owns Stage10 header observation")
+        return _stage10_core_json_get(request, cap=MAX_RESPONSE,
+                                      quota=core_quota, error_type=DiscoveryError,
+                                      role=core_role, before_http=before_http)
+    if core_role != "STAGE10" or before_http is not None:
+        raise DiscoveryError("shared CORE transport required")
     opener = urllib.request.build_opener(NoRedirect)
     try:
         with opener.open(request, timeout=12) as response:

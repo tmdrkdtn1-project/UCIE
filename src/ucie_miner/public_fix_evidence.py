@@ -261,7 +261,8 @@ def inspect_fix_evidence(root):
     }
 
 
-def optional_fix_evidence_enrichment(root, *, fetch=None, max_candidates=2):
+def optional_fix_evidence_enrichment(root, *, fetch=None, max_candidates=2,
+                                     followup_budget=None):
     """Fetch at most two pinned PR file+release endpoints (four GETs total)."""
     _path(root)
     if not _marker_enabled(root):
@@ -269,7 +270,18 @@ def optional_fix_evidence_enrichment(root, *, fetch=None, max_candidates=2):
                 "approved_rules": 0, "production_approved": False}
     if type(max_candidates) is not int or not 1 <= max_candidates <= MAX_PER_CYCLE:
         raise DiscoveryError("unbounded fix evidence enrichment")
-    if fetch is None:
+    if followup_budget is not None:
+        from .shared_core_followup import FollowupBudget
+        if (fetch is not None or not isinstance(followup_budget, FollowupBudget)
+                or Path(root).resolve() != followup_budget.quota.root.resolve()):
+            raise DiscoveryError("shared CORE fix evidence transport/root mismatch")
+        if not followup_budget.admitted("STAGE15"):
+            return {"status": "STAGE15_SHARED_CORE_RATE_PAUSED_NO_GO",
+                    "external_gets_upper_bound": 0,
+                    "new_unverified_evidence_records": 0,
+                    "approved_rules": 0, "production_approved": False}
+        fetch = lambda url: followup_budget.fetch("STAGE15", fetch_public_evidence, url)
+    elif fetch is None:
         fetch = fetch_public_evidence
     leads = _historical_leads(root)
     prior = _existing(root)
@@ -282,6 +294,8 @@ def optional_fix_evidence_enrichment(root, *, fetch=None, max_candidates=2):
     rejected_source = None
     rejected_count = 0
     for candidate in to_process:
+        if followup_budget is not None and followup_budget.stopped:
+            break
         attempted += 1
         source, number, merge, _ = candidate
         try:
@@ -290,9 +304,11 @@ def optional_fix_evidence_enrichment(root, *, fetch=None, max_candidates=2):
                 include_doc=False, include_advisory=False,
             )
         except DiscoveryError:
-            # Public candidate could not be proved; do not persist it.
             rejected_source = rejected_source or source
             rejected_count += 1
+            if followup_budget is not None:
+                followup_budget.stopped = True
+                break
             continue
         # Missing or rejected upstream patch/release metadata is NOT a local
         # corruption. Do not insert, advance, approve, or silently retry the
@@ -303,6 +319,9 @@ def optional_fix_evidence_enrichment(root, *, fetch=None, max_candidates=2):
         except DiscoveryError:
             rejected_source = rejected_source or source
             rejected_count += 1
+            if followup_budget is not None:
+                followup_budget.stopped = True
+                break
             continue
         path = _path(root)
         exists = path.exists()

@@ -36,7 +36,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
         python-version: ['3.13', '3.15']
-    timeout-minutes: 15
+    timeout-minutes: ${{ github.event_name == 'pull_request' && github.head_ref == 'dev/ucie-v2-b6-ci-candidate-20261203' && github.event.pull_request.head.repo.full_name == github.repository && matrix.os == 'windows-latest' && matrix.python-version == '3.15' && 35 || 15 }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -45,6 +45,7 @@ jobs:
           # This fetches only this first-party UCIE repository history in CI;
           # it never changes the owner's operating checkout or P11 miner.
           fetch-depth: 0
+          ref: ${{ github.event_name == 'pull_request' && github.head_ref == 'dev/ucie-v2-b6-ci-candidate-20261203' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
@@ -70,6 +71,20 @@ jobs:
         env:
           PYTHONPATH: src
           PYTHONDONTWRITEBYTECODE: '1'
+      - name: B6 exact head signed recipient and full vendor acceptance
+        if: github.event_name == 'pull_request' && github.head_ref == 'dev/ucie-v2-b6-ci-candidate-20261203' && github.event.pull_request.head.repo.full_name == github.repository && matrix.os == 'windows-latest' && matrix.python-version == '3.15' && github.event.action == 'labeled' && github.event.label.name == 'ucie-full-ci'
+        timeout-minutes: 20
+        shell: pwsh
+        env:
+          UCIE_B3_B4_CURRENT_FULL_VENDOR_CI_ONLY: '1'
+          UCIE_EXPECTED_CI_HEAD: ${{ github.event.pull_request.head.sha }}
+          PYTHONPATH: src
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          $actual = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $actual -cne $env:UCIE_EXPECTED_CI_HEAD) { throw 'UCIE_CI_HEAD_MISMATCH' }
+          python -B tests/runtime_ucie_b3_b4_clean_full_vendor_release_v01.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: CLI is importable
         run: python -m ucie_public.cli --help
         env:

@@ -146,18 +146,96 @@ def _public_rate_failure_gate(prior: dict, *, now: datetime) -> dict | None:
     }
 
 
+def _owner_hourly_base_carryover_matches(prior: dict, operation: str) -> bool:
+    """Pilot can ignore ONLY an authenticated, carried-forward Stage10 hold.
+
+    The existing owner operation receipt and task/root identity must also be
+    verified in the entrypoint; a caller-provided SHA alone is insufficient.
+    """
+    return (
+        type(operation) is str and len(operation) == 64
+        and all(ch in "0123456789abcdef" for ch in operation)
+        and prior.get("schema") == "UCIE_MINER_CYCLE_V1"
+        and prior.get("status") == "COLLECTED_UNVERIFIED"
+        and prior.get("sources_checked") == 1
+        and prior.get("consecutive_failures") == 0
+        and prior.get("production_approved") is False
+        and prior.get("verification_pass") == 0
+        and prior.get("stage10_status") == "STAGE10_HOURLY_FAILED_NO_GO"
+        and prior.get("stage10_error_type") == "DiscoveryError"
+        and prior.get("stage10_error_category") == "UPSTREAM_HTTP_403"
+        and prior.get("stage10_error_phase") == "STAGE10_BATCH"
+        and prior.get("stage10_403_carried_forward") is True
+        and prior.get("owner_recovery_operation_sha256") == operation
+        and (prior.get("owner_base_recovery") is True
+             or prior.get("owner_base_hourly_pilot") is True)
+        and prior.get("error_http_status") is None
+        and prior.get("stage13_history_status") not in (
+            "EXTERNAL_HISTORY_RATE_BUDGET_PAUSED_NO_GO",)
+        and prior.get("stage16_safe_qa_status") not in (
+            "STAGE16_SAFE_QA_RATE_PAUSED_NO_GO",
+            "STAGE16_SAFE_QA_24H_BUDGET_PAUSED_NO_GO")
+    )
+
+
+def _pilot_owner_hold() -> dict:
+    return {
+        "schema": "UCIE_MINER_CYCLE_V1",
+        "status": "SKIPPED_PUBLIC_RATE_OWNER_REVIEW_NO_GET",
+        "public_gets_this_run": 0,
+        "sources_checked": 0,
+        "rate_owner_review_required": True,
+        "verification_pass": 0,
+        "production_approved": False,
+        "auto_promoted": False,
+        "owner_base_hourly_pilot_authorized": False,
+    }
+
+
 def run_cycle(
     repo_root: Path,
     *,
     collect: Callable[..., dict] = mine_once,
     write_report: Callable[[Path], Path] = report,
     enforce_schedule: bool = False,
+    effective_interval_minutes: int = 10,
+    owner_base_hourly_operation_sha256: str | None = None,
     owner_base_core_hourly: bool = False,
+    owner_core_bootstrap_once: bool = False,
+    owner_failed_receipt_sha256: str | None = None,
+    owner_dependent_stage10: bool = False,
 ) -> dict:
-    """One bounded mining+report cycle. No background threads or external auth."""
+    """One bounded mining+report cycle. No background threads or external auth.
+
+    The 60-minute effective interval is OPT-IN. The existing scheduled entry
+    still supplies no argument and retains its original 10-minute behavior
+    and Stage10 403 hold. This is not a GitHub quota authorization.
+    """
+    if (type(owner_dependent_stage10) is not bool or
+            owner_dependent_stage10 and (not owner_base_core_hourly or owner_core_bootstrap_once)):
+        raise ValueError("dependent collection requires non-bootstrap owner BASE")
     if type(owner_base_core_hourly) is not bool or (
-            owner_base_core_hourly and not enforce_schedule):
-        raise ValueError("invalid BASE owner quota pilot mode")
+            owner_base_core_hourly and owner_base_hourly_operation_sha256 is None):
+        raise ValueError("shared CORE requires existing owner recovery authority")
+    if type(owner_core_bootstrap_once) is not bool or (
+            owner_core_bootstrap_once and not owner_base_core_hourly):
+        raise ValueError("CORE bootstrap requires explicit owner BASE mode")
+    if owner_failed_receipt_sha256 is not None:
+        from .owner_base_recovery import valid_sha
+        if not owner_core_bootstrap_once or not valid_sha(owner_failed_receipt_sha256):
+            raise ValueError("reviewed failure SHA requires explicit one-shot CORE bootstrap")
+    if (type(effective_interval_minutes) is not int
+            or effective_interval_minutes not in (10, 60)):
+        raise ValueError("unsupported effective collection interval")
+    if effective_interval_minutes == 60 and enforce_schedule is not True:
+        raise ValueError("hourly mode requires schedule enforcement")
+    if owner_base_hourly_operation_sha256 is not None:
+        if (effective_interval_minutes != 60 or enforce_schedule is not True
+                or type(owner_base_hourly_operation_sha256) is not str
+                or len(owner_base_hourly_operation_sha256) != 64
+                or any(ch not in "0123456789abcdef"
+                       for ch in owner_base_hourly_operation_sha256)):
+            raise ValueError("invalid owner pilot identity or cadence")
     start = _utc()
     runtime = _runtime(repo_root)
     with _single_instance(runtime) as acquired:
@@ -178,7 +256,10 @@ def run_cycle(
             failures = 0
             if last.exists():
                 try:
-                    payload = json.loads(last.read_text(encoding="utf-8"))
+                    if not 2 <= last.stat().st_size <= 4096:
+                        raise ValueError("unbounded prior receipt")
+                    prior_raw = last.read_bytes()
+                    payload = json.loads(prior_raw)
                     if not isinstance(payload, dict) or payload.get("schema") != "UCIE_MINER_CYCLE_V1":
                         raise ValueError("untrusted prior receipt")
                     stamp = payload.get("finished_utc")
@@ -196,45 +277,93 @@ def run_cycle(
                     raise ValueError("invalid prior receipt") from exc
                 rate_pause = _public_rate_failure_gate(
                     payload, now=datetime.now(timezone.utc))
-                if rate_pause is not None:
+                if owner_base_hourly_operation_sha256 is not None:
+                    if owner_failed_receipt_sha256 is not None:
+                        from hashlib import sha256
+                        from .owner_base_recovery import reviewed_failure_matches
+                        if (sha256(prior_raw).hexdigest() != owner_failed_receipt_sha256
+                                or not reviewed_failure_matches(
+                                    payload, owner_base_hourly_operation_sha256)):
+                            return _pilot_owner_hold()
+                    elif not _owner_hourly_base_carryover_matches(
+                            payload, owner_base_hourly_operation_sha256):
+                        return rate_pause if rate_pause is not None else _pilot_owner_hold()
+                elif rate_pause is not None:
                     return rate_pause
-                if owner_base_core_hourly and payload.get("status") == "COLLECTION_FAILED":
+            elif owner_base_hourly_operation_sha256 is not None:
+                return _pilot_owner_hold()
+            if owner_base_core_hourly:
+                # Preserve the previous B6 CORE owner's exact start-to-start
+                # minimum. Legacy jitter and missing-start handling remain
+                # unchanged for the non-CORE collector.
+                current = datetime.now(timezone.utc)
+                if (prior_started is None or prior_started.tzinfo is None
+                        or prior_started.utcoffset() != timedelta(0)
+                        or prior is None or prior.tzinfo is None
+                        or prior.utcoffset() != timedelta(0)
+                        or not prior_started <= prior <= current):
+                    out = _pilot_owner_hold()
+                    out["reason"] = "BASE_HOURLY_START_TIME_UNTRUSTED"
+                    return out
+                wait = timedelta(minutes=60) - (current - prior_started)
+                if wait > timedelta(0):
                     return {
                         "schema": "UCIE_MINER_CYCLE_V1",
-                        "status": "SKIPPED_PUBLIC_RATE_OWNER_REVIEW_NO_GET",
-                        "reason": "PREVIOUS_BASE_FAILURE_STICKY_HOLD",
+                        "status": "SKIPPED_NOT_DUE",
+                        "retry_after_seconds": -(-wait // timedelta(seconds=1)),
+                        "effective_interval_minutes": 60,
                         "public_gets_this_run": 0,
                         "verification_pass": 0,
                         "production_approved": False,
                     }
-                if owner_base_core_hourly:
-                    current = datetime.now(timezone.utc)
-                    if (prior_started is None or prior_started.tzinfo is None
-                            or current < prior_started):
-                        return {
-                            "schema": "UCIE_MINER_CYCLE_V1",
-                            "status": "SKIPPED_PUBLIC_RATE_OWNER_REVIEW_NO_GET",
-                            "reason": "BASE_HOURLY_START_TIME_UNTRUSTED",
-                            "public_gets_this_run": 0,
-                            "verification_pass": 0,
-                            "production_approved": False,
-                        }
-                    wait = timedelta(minutes=60) - (current - prior_started)
-                    if wait > timedelta(0):
-                        return {
-                            "schema": "UCIE_MINER_CYCLE_V1",
-                            "status": "SKIPPED_NOT_DUE",
-                            "retry_after_seconds": int(wait.total_seconds()) + 1,
-                            "verification_pass": 0,
-                            "production_approved": False,
-                        }
             decision = next_cycle(
                 prior, now=datetime.now(timezone.utc),
-                consecutive_failures=failures, last_started=prior_started)
+                consecutive_failures=failures, last_started=prior_started,
+                effective_interval_minutes=effective_interval_minutes)
             if decision["decision"] == "WAIT":
-                return {"schema": "UCIE_MINER_CYCLE_V1", "status": "SKIPPED_NOT_DUE",
-                        "retry_after_seconds": decision["retry_after_seconds"],
-                        "verification_pass": 0, "production_approved": False}
+                out = {"schema": "UCIE_MINER_CYCLE_V1", "status": "SKIPPED_NOT_DUE",
+                       "retry_after_seconds": decision["retry_after_seconds"],
+                       "verification_pass": 0, "production_approved": False}
+                if effective_interval_minutes == 60:
+                    out["effective_interval_minutes"] = 60
+                return out
+        if owner_base_core_hourly:
+            from .shared_core_quota import SharedCoreQuota, CoreQuotaHold
+            try:
+                admission = SharedCoreQuota(repo_root).first_get_admission(
+                    reviewed_bootstrap=owner_core_bootstrap_once)
+            except (CoreQuotaHold, OSError):
+                admission = {"decision": "HOLD",
+                             "reason": "CORE_LEDGER_PREVIEW_UNAVAILABLE"}
+            if admission["decision"] == "WAIT":
+                return {
+                    "schema": "UCIE_MINER_CYCLE_V1",
+                    "status": "SKIPPED_NOT_DUE",
+                    "reason": admission["reason"],
+                    "retry_after_seconds": admission["retry_after_seconds"],
+                    "effective_interval_minutes": 60,
+                    "public_gets_this_run": 0,
+                    "verification_pass": 0, "production_approved": False,
+                }
+            if admission["decision"] != "ADMIT":
+                out = _pilot_owner_hold()
+                out["reason"] = admission["reason"]
+                return out
+        if owner_failed_receipt_sha256 is not None:
+            from .owner_base_recovery import preserve_recovery_preimage
+            try:
+                preserve_recovery_preimage(
+                    repo_root, owner_failed_receipt_sha256,
+                    owner_base_hourly_operation_sha256)
+            except (OSError, ValueError, TimeoutError):
+                out = _pilot_owner_hold()
+                out["reason"] = "CORE_RECOVERY_PREIMAGE_NOT_READY_NO_GET"
+                return out
+            except Exception:
+                # SQLite corruption and unexpected backup failures are holds.
+                out = _pilot_owner_hold()
+                out["reason"] = "CORE_RECOVERY_PREIMAGE_NOT_READY_NO_GET"
+                return out
         cycle_clock_ns = perf_counter_ns()
         receipt = {
             "schema": "UCIE_MINER_CYCLE_V1",
@@ -246,9 +375,22 @@ def run_cycle(
             "production_approved": False,
             "consecutive_failures": 0,
         }
-        if owner_base_core_hourly:
-            receipt["owner_base_shared_core_pilot"] = True
+        if owner_failed_receipt_sha256 is not None:
+            receipt["owner_base_core_recovered_preimage_sha256"] = owner_failed_receipt_sha256
+        if effective_interval_minutes == 60:
             receipt["effective_interval_minutes"] = 60
+        if owner_base_hourly_operation_sha256 is not None:
+            # Previous Stage10 failure is preserved in every pilot receipt.
+            # Default scheduled runs continue to fail closed.
+            receipt.update(
+                owner_base_hourly_pilot=True,
+                owner_recovery_operation_sha256=owner_base_hourly_operation_sha256,
+                stage10_403_carried_forward=True,
+                stage10_status="STAGE10_HOURLY_FAILED_NO_GO",
+                stage10_error_type="DiscoveryError",
+                stage10_error_category="UPSTREAM_HTTP_403",
+                stage10_error_phase="STAGE10_BATCH",
+            )
         try:
             failure_phase = "BASE_COLLECTION"
             collect_clock_ns = perf_counter_ns()
@@ -267,16 +409,6 @@ def run_cycle(
                     or result.get("verification_pass") != 0
                     or result.get("production_approved") is not False):
                 raise ValueError("invalid source statistics")
-            if owner_base_core_hourly:
-                attempt_count = result.get("owner_pilot_gets_attempted")
-                core_phase = result.get("shared_core_quota_phase")
-                if (source_count != 1 or type(attempt_count) is not int
-                        or not 1 <= attempt_count <= 3
-                        or core_phase != "READY"
-                        or result.get("stage10") is not None):
-                    raise ValueError("invalid owner BASE shared quota receipt")
-                receipt["owner_pilot_gets_attempted"] = attempt_count
-                receipt["shared_core_quota_phase"] = core_phase
             if result["status"] == "COLLECTED_UNVERIFIED_PARTIAL_NO_GO":
                 from .core import PUBLIC_SOURCES
                 rejected_count = result.get("rejected_public_pr_count")
@@ -294,6 +426,17 @@ def run_cycle(
                     "rejected_public_pr_count", "rejected_public_source",
                     "rejected_public_reason_code")):
                 raise ValueError("unexpected rejected evidence on complete collector status")
+            if owner_base_core_hourly:
+                if result.get("shared_core_quota_phase") != "READY":
+                    raise ValueError("owner BASE shared CORE receipt not READY")
+                receipt["owner_base_shared_core_pilot"] = True
+                receipt["shared_core_quota_phase"] = "READY"
+            if owner_base_hourly_operation_sha256 is not None:
+                attempts = result.get("owner_pilot_gets_attempted")
+                if (source_count != 1 or result.get("stage10") is not None
+                        or type(attempts) is not int or not 1 <= attempts <= 3):
+                    raise ValueError("owner pilot must stay base-only and <=3 GET")
+                receipt["owner_pilot_gets_attempted"] = attempts
             optional_stage = result.get("stage10")
             if optional_stage is not None:
                 if type(optional_stage) is not dict or optional_stage.get("status") not in (
@@ -461,6 +604,11 @@ def run_cycle(
                 sources_checked=source_count,
                 report_path=report_path.relative_to(repo_root.resolve()).as_posix(),
             )
+            if owner_dependent_stage10 and receipt["status"] == "COLLECTED_UNVERIFIED":
+                # Keep successful BASE and historical Stage10 403 receipt
+                # separate from the new optional dependent-stage outcome.
+                from .owner_dependent_cycle import run_after_base
+                receipt.update(run_after_base(repo_root, payload))
         except Exception as exc:
             # Exceptions can contain externally controlled text: store type ONLY.
             receipt["status"] = "COLLECTION_FAILED"
@@ -475,6 +623,33 @@ def run_cycle(
                                     "VALIDATE_PR_ROW", "FETCH_PR_FILES",
                                     "VALIDATE_PR_FILES", "RECORD_PR", "RECORD_RUN"):
                 receipt["error_public_operation"] = public_operation
+            # Owner BASE pilot: first-party bounded reason codes only.
+            # No exception text, URLs, response bodies or headers persisted.
+            if owner_base_hourly_operation_sha256 is not None:
+                allowed_reason_codes = frozenset((
+                    "PILOT_REQUEST_SCOPE_OR_CAP",
+                    "PILOT_DEPENDENT_BUDGET_UNAVAILABLE",
+                    "PILOT_UNSAFE_HEADER_TYPE",
+                    "PILOT_DUPLICATE_OR_EXCESSIVE_RATE_HEADER",
+                    "PILOT_MISSING_CORE_OBSERVATION",
+                    "PILOT_INVALID_CORE_RATE_HEADERS",
+                    "PILOT_LOW_PRIMARY_REMAINING",
+                    "PILOT_UPSTREAM_HTTP_403",
+                    "PILOT_UPSTREAM_HTTP_429",
+                    "PILOT_UPSTREAM_HTTP_OTHER",
+                    "PILOT_NETWORK_UNAVAILABLE",
+                    "PILOT_NETWORK_IO_TIMEOUT",
+                    "PILOT_PUBLIC_JSON_INVALID",
+                    "PILOT_PUBLIC_RESPONSE_REJECTED",
+                    "PILOT_CORE_LEDGER_HOLD",
+                    "PILOT_OTHER_COLLECTOR_FAILURE",
+                ))
+                reason = getattr(exc, "ucie_owner_pilot_reason_code", None)
+                attempts = getattr(exc, "ucie_owner_pilot_gets_attempted", None)
+                if type(reason) is str and reason in allowed_reason_codes:
+                    receipt["owner_pilot_failure_reason_code"] = reason
+                if type(attempts) is int and 0 <= attempts <= 3:
+                    receipt["owner_pilot_gets_attempted"] = attempts
             from urllib.error import HTTPError
             cause = exc.__cause__
             if isinstance(cause, HTTPError) and type(cause.code) is int:

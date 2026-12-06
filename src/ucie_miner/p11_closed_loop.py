@@ -255,8 +255,54 @@ def _record_public_failure(root: Path, *, index: int, attempt: str,
         conn.execute("COMMIT")
 
 
+def _shared_skip(status, reason):
+    return {"schema": SCHEMA, "status": status, "reason": reason,
+            "public_api_gets_this_call": 0, "new_unverified_leads": 0,
+            "source_cursor_advanced": False, "auto_promoted": False}
+
+
 def collect_one(root: Path, *, fetch=public_feed_get,
-                now: datetime | None = None) -> dict:
+                now: datetime | None = None, shared_core_quota=None) -> dict:
+    """Existing P10 worker/CLI entrypoint: guarded by default, no bootstrap."""
+    from .shared_core_authority import approved, owner_runtime_requires_authority
+    from .shared_core_quota import SharedCoreQuota, CoreQuotaHold
+    from .worker import _single_instance
+    root = Path(root)
+    if not enabled(root):
+        raise P11Error("P11 explicit opt-in required")
+    if fetch is not public_feed_get:
+        # Preserve the existing offline dependency-injection contract, never
+        # allow alternate transport for the operating Windows root.
+        if owner_runtime_requires_authority(root) or shared_core_quota is not None:
+            raise P11Error("P11 operating transport cannot be replaced")
+        return _collect_one_impl(root, fetch=fetch, now=now)
+    if not approved(root, "p11"):
+        return _shared_skip("P11_SHARED_CORE_OWNER_HOLD_NO_GET","OWNER_OPT_IN_REQUIRED")
+    quota = shared_core_quota if shared_core_quota is not None else SharedCoreQuota(root)
+    if (not isinstance(quota, SharedCoreQuota)
+            or quota.root.resolve() != root.resolve()):
+        raise P11Error("P11 shared CORE root mismatch")
+    if (owner_runtime_requires_authority(root)
+            and (now is not None or shared_core_quota is not None)):
+        raise P11Error("P11 operating clock and quota cannot be replaced")
+    with _single_instance(root / "runtime") as acquired:
+        if not acquired:
+            return _shared_skip("P11_SHARED_CORE_WAIT_NO_GET","BASE_OR_DEPENDENT_LOCK_BUSY")
+        try:
+            admission = quota.dependent_admission("P11")
+        except (CoreQuotaHold, OSError):
+            return _shared_skip("P11_SHARED_CORE_OWNER_HOLD_NO_GET","CORE_LEDGER_UNAVAILABLE")
+        if not admission["admitted_preview"]:
+            state = quota.inspect()
+            sticky = (state["phase"] == "ABSENT" or
+                      state["phase"] == "HOLD" and state["reason"] not in
+                      ("STALE_WINDOW","LOW_CORE_REMAINING"))
+            return _shared_skip("P11_SHARED_CORE_OWNER_HOLD_NO_GET" if sticky else
+                                "P11_SHARED_CORE_WAIT_NO_GET",admission["reason"])
+        return _collect_one_impl(root, fetch=fetch, now=now, shared_core_quota=quota)
+
+
+def _collect_one_impl(root: Path, *, fetch, now=None, shared_core_quota=None) -> dict:
     """One GET maximum, one source per 5-minute opportunity, round robin.
 
     A failed or malformed source does not advance the cursor; recorded attempt
@@ -302,8 +348,8 @@ def collect_one(root: Path, *, fetch=public_feed_get,
         quiet = (
             cursor["last_attempt_failed"] == 0
             and cursor["total_public_gets"] >= QUIET_MIN_GETS
-            and pending == 0
             and (latest_new is None or now >= _parse(latest_new) + QUIET_AFTER)
+            and _only_coverage_deferred(conn,pending)
         )
         interval = QUIET_GET_INTERVAL if quiet else MIN_GET_INTERVAL
         if previous and now < _parse(previous) + interval:
@@ -323,13 +369,33 @@ def collect_one(root: Path, *, fetch=public_feed_get,
                 "auto_promoted": False,
             }
         selected = cursor["source_index"]
-        conn.execute("UPDATE cursor SET last_attempt_at=?,last_attempt_failed=1 "
-                     "WHERE slot=1", (time_value,))
+        if shared_core_quota is None:
+            conn.execute("UPDATE cursor SET last_attempt_at=?,last_attempt_failed=1 "
+                         "WHERE slot=1", (time_value,))
         conn.execute("COMMIT")
+    marked = shared_core_quota is None
+    def mark_attempt():
+        nonlocal marked
+        with closing(_conn(root)) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            changed = conn.execute(
+                "UPDATE cursor SET last_attempt_at=?,last_attempt_failed=1 "
+                "WHERE slot=1 AND source_index=? AND last_attempt_at IS ? "
+                "AND last_attempt_failed=? AND total_public_gets=?",
+                (time_value, selected, previous, cursor["last_attempt_failed"],
+                 cursor["total_public_gets"]))
+            if changed.rowcount != 1:
+                raise P11Error("P11 cursor drift before HTTP")
+            conn.execute("COMMIT")
+        marked = True
     source = SOURCES[selected]
     # Existing first-party exact allowlisted route and redirect-denying GET.
     try:
-        payload = fetch(public_feed_url(source))
+        if shared_core_quota is not None:
+            payload = fetch(public_feed_url(source), core_quota=shared_core_quota,
+                            core_role="P11", before_http=mark_attempt)
+        else:
+            payload = fetch(public_feed_url(source))
         extracted = discover_public_leads(payload, source=source, now=now)
         if (extracted.get("schema") != "UCIE_APPROVED_PUBLIC_DISCOVERY_V1"
                 or extracted.get("source") != source
@@ -348,6 +414,10 @@ def collect_one(root: Path, *, fetch=public_feed_get,
         # The historical RETRYABLE_ERROR loses its cause; from this point
         # forward retain only a closed-vocabulary category. No raw exception
         # message, URL, response body, PR title, or credentials are stored.
+        if shared_core_quota is not None and not marked:
+            # A race/hold before reservation or before committing the attempt
+            # does not advance cursor, consume retry cadence or invent a GET.
+            return _shared_skip("P11_SHARED_CORE_WAIT_NO_GET","CORE_PRE_GET_DENIED")
         failure_class = classify_stage10_discovery_error(exc)
         _record_public_failure(root, index=selected, attempt=time_value,
                                failure_class=failure_class, error=exc,
@@ -392,60 +462,210 @@ def collect_one(root: Path, *, fetch=public_feed_get,
     }
 
 
-def learn_one(root: Path, *, now: datetime | None = None) -> dict:
-    """Pick one source-bound unreviewed lead and *only* test UCIE own code.
+def _select_novel_workload(rows, feedback):
+    """Bounded coverage-first plan. No synthetic PASS is created by a skip."""
+    import re
+    if (type(rows) is not list or len(rows)>MAX_LEADS
+            or feedback.get("status")!="P11_EXPERIENCE_REUSE_ADVISORY_NOT_ADOPTED"
+            or feedback.get("recommendations_available") is not True
+            or feedback.get("receipt_hash_matches")!=feedback.get("recorded_experiments")
+            or feedback.get("receipt_hash_unmatched")!=0):
+        raise P11Error("P11 learning history linkage held")
+    advice={item["purpose_code"]:item for item in feedback["recipes"]}
+    if len(advice)!=3 or set(advice)!=set(RECIPES.values()):
+        raise P11Error("P11 learning recipe coverage mismatch")
+    identities=feedback["experience_items"]
+    if (len(identities)!=feedback["recorded_experiments"]
+            or len({item["experience_id"] for item in identities})!=len(identities)):
+        raise P11Error("P11 learning receipt identity mismatch")
+    fingerprint=sha256(json.dumps(sorted(item["experience_id"] for item in identities),
+                                  separators=(",",":")).encode("ascii")).hexdigest()
+    counts={"eligible":0,"coverage_deferred":0,"regression_held":0,"missing_revision":0}
+    candidates=[]
+    seen=set()
+    for row in rows:
+        if (row["source"] not in SOURCES or type(row["pr_number"]) is not int
+                or row["pr_number"]<1
+                or type(row["title_sha256"]) is not str
+                or re.fullmatch("[a-f0-9]{64}",row["title_sha256"]) is None
+                or type(row["tags"]) is not str or len(row["tags"])>300
+                or _parse(row["merged_at"])>_parse(row["observed_at"])):
+            raise P11Error("invalid pending public lead identity")
+        key=(row["source"],row["pr_number"])
+        if key in seen:
+            raise P11Error("duplicate pending public lead identity")
+        seen.add(key)
+        tags=json.loads(row["tags"])
+        if (type(tags) is not list or any(type(t) is not str or t not in CATEGORIES for t in tags)
+                or len(set(tags))!=len(tags)):
+            raise P11Error("invalid pending public lead tags")
+        tag=next((t for t in PRIORITIES if t in tags),None)
+        if tag is None:
+            raise P11Error("no supported public lead recipe")
+        if row["commit_sha"] is None:
+            # Preserve the metadata, but do not create an experience which
+            # cannot satisfy the existing source-revision receipt contract.
+            counts["missing_revision"]+=1
+            continue
+        if type(row["commit_sha"]) is not str or re.fullmatch("[a-f0-9]{40}",row["commit_sha"]) is None:
+            raise P11Error("invalid pending merge identity")
+        recipe=RECIPES[tag]
+        decision=advice[recipe]
+        if decision["held_by_existing_gate"]:
+            counts["regression_held"]+=1
+        elif decision["recommended_next_action"]=="SEEK_NEW_HYPOTHESIS_OR_REAL_METADATA_TRANSFER":
+            counts["coverage_deferred"]+=1
+        elif (decision["recommended_next_action"]=="TEST_UNOBSERVED_NOMINAL_WORKLOAD"
+              and decision["recommended_workload"] in WORKLOADS
+              and decision["recommended_workload"] not in decision["positive_nominal_workloads"]):
+            counts["eligible"]+=1
+            candidates.append((PRIORITIES.index(tag),_parse(row["observed_at"]),
+                               row["source"],row["pr_number"],row,recipe,
+                               decision["recommended_workload"]))
+        else:
+            raise P11Error("invalid existing learning advice")
+    best=min(candidates,key=lambda item:item[:4]) if candidates else None
+    return {"best":None if best is None else best[4],
+            "recipe":None if best is None else best[5],
+            "workload":None if best is None else best[6],
+            "counts":counts,"history_sha256":fingerprint,
+            "held_recipes":sorted(code for code,item in advice.items()
+                                  if item["held_by_existing_gate"])}
 
-    Experience from previous exact-equivalent experiments is reused to select
-    next synthetic workload for this recipe (128->256->512). No external code
-    is loaded, trained or executed. Repeatable no-work cycles do not write.
+
+def _learning_selection(conn):
+    """One existing P11 transaction; inspect the entire bounded backlog.
+
+    Do not starve an eligible lead behind 60 deferred leads. Receipt checks
+    reuse the existing R2/R3 reader, not a second trust implementation.
     """
-    now = datetime.now(timezone.utc) if now is None else now
-    moment = _stamp(now)
+    rows=[dict(row) for row in conn.execute(
+        "SELECT source,pr_number,merged_at,commit_sha,title_sha256,tags,observed_at "
+        "FROM leads WHERE reviewed=0 ORDER BY observed_at,source,pr_number LIMIT ?",
+        (MAX_LEADS+1,)).fetchall()]
+    if not rows:
+        return None
+    if len(rows)>MAX_LEADS:
+        raise P11Error("P11 pending lead bound exceeded")
+    from .experience_application import _p11_feedback_from_connection
+    feedback=_p11_feedback_from_connection(conn,include_records=True)
+    if (conn.execute("SELECT COUNT(*) FROM leads WHERE reviewed=1").fetchone()[0]
+            !=feedback["recorded_experiments"]):
+        raise P11Error("P11 reviewed/experience count mismatch")
+    return _select_novel_workload(rows,feedback)
+
+
+def _only_coverage_deferred(conn,pending):
+    """Retain original idle backoff for coverage-only deferred leads.
+
+    Never treat held/invalid/missing-revision/eligible leads as quiet.
+    A learning-data error leaves the original conservative cadence intact.
+    """
+    if pending==0:
+        return True
+    try:
+        plan=_learning_selection(conn)
+        return (plan is not None and plan["best"] is None
+                and plan["counts"]["coverage_deferred"]==pending)
+    except (ValueError,KeyError,TypeError,sqlite3.Error):
+        return False
+
+
+def learn_one(root: Path, *, now: datetime | None = None) -> dict:
+    """One new nominal workload when justified; otherwise preserve the leads.
+
+    Already-observed nominal conditions are not claimed to be identical
+    executable revisions. A new hypothesis needs a separately reviewed
+    recipe/workload. Historical errors hold only their recipe.
+    """
+    now=datetime.now(timezone.utc) if now is None else now
+    moment=_stamp(now)
     if not enabled(root):
         raise P11Error("P11 explicit opt-in required")
+    from .shared_core_authority import approved, owner_runtime_requires_authority
+    if owner_runtime_requires_authority(root) and not approved(root, "p11"):
+        return {"schema":SCHEMA,"status":"P11_IMPROVEMENT_REVIEW_HOLD_NO_GO",
+                "reason":"OWNER_OPT_IN_REQUIRED","new_experiments":0,
+                "experience_ledger_writes":0,"network_requests":0,
+                "auto_promoted":False,"production_algorithm_changed":False}
     with closing(_conn(root)) as conn:
-        rows = conn.execute(
-            "SELECT source,pr_number,merged_at,commit_sha,title_sha256,tags "
-            "FROM leads WHERE reviewed=0 ORDER BY observed_at,source,pr_number "
-            "LIMIT 60").fetchall()
-        if not rows:
-            return {
-                "schema": SCHEMA, "status": "P11_NO_NEW_UNVERIFIED_LEADS",
-                "new_experiments": 0, "network_requests": 0,
-                "auto_promoted": False,
-            }
-        # Reuse the actual P11 experiment history instead of counting
-        # parity-only results as a successful improvement. One failed
-        # recipe is held while unrelated recipes may continue.
-        history = [dict(r) for r in conn.execute(
-            "SELECT recipe,workload,baseline_ops,candidate_ops,"
-            "exact_equal,hypothesis_status FROM experience"
-        ).fetchall()]
-        passed, held = classify_existing(history)
-        ordered = sorted(rows, key=lambda r: (
-            min((PRIORITIES.index(t) for t in json.loads(r["tags"])
-                 if t in PRIORITIES), default=99),
-            r["source"], r["pr_number"]))
-        best = recipe = None
-        for row in ordered:
-            tags = json.loads(row["tags"])
-            choice = next((RECIPES[t] for t in PRIORITIES if t in tags), None)
-            if choice is None:
-                raise P11Error("unapproved or empty validated tag")
-            if choice not in held:
-                best, recipe = row, choice
-                break
-        if best is None:
-            return {
-                "schema": SCHEMA,
-                "status": "P11_IMPROVEMENT_REVIEW_HOLD_NO_GO",
-                "held_first_party_recipes": sorted(held),
-                "new_experiments": 0, "improvement_proposals_written": 0,
-                "network_requests": 0, "auto_promoted": False,
-                "production_algorithm_changed": False,
-            }
-        earlier = passed[recipe]
-    rows_count = WORKLOADS[earlier % len(WORKLOADS)]
+        conn.execute("BEGIN")
+        plan=_learning_selection(conn)
+        conn.execute("COMMIT")
+    if plan is None or plan["best"] is None:
+        from .experience_application import run_one_operation_matrix
+        try:
+            matrix=run_one_operation_matrix(root,now=now)
+        except (ValueError,OSError,sqlite3.Error,KeyError,TypeError) as exc:
+            # A separately held matrix path does not fabricate an experience,
+            # retry a failed rule or turn an ordinary learning hold into a
+            # scheduler failure. Legacy R5 eligible work still has priority.
+            return {"schema":SCHEMA,"status":"P11_IMPROVEMENT_REVIEW_HOLD_NO_GO",
+                    "reason":"OPERATION_MATRIX_REVIEW_HELD",
+                    "error_type":type(exc).__name__,"new_experiments":0,
+                    "experience_ledger_writes":0,"network_requests":0,
+                    "auto_promoted":False,"production_algorithm_changed":False}
+        if matrix is not None:
+            # Preserve the existing P10 successful-completion contract.
+            # This is NOT a nominal synthetic performance experiment, and
+            # a recorded negative matrix is not a successful classifier.
+            return {"schema":SCHEMA,"status":"P11_FIRST_PARTY_EXPERIENCE_RECORDED_NO_GO",
+                    "experience_kind":"UCIE_OPERATION_CONTRACT_MATRIX",
+                    "matrix_id":matrix["selected"]["matrix_id"],
+                    "matrix_family":matrix["selected"]["family"],
+                    "experiment_receipt_sha256":matrix["receipt_sha256"],
+                    "matrix_outcome":matrix["trial"]["status"],
+                    "matched_cases":matrix["trial"]["matched_cases"],
+                    "mismatched_cases":matrix["trial"]["mismatched_cases"],
+                    "next_run_uses_prior_experience":True,
+                    "new_operation_matrix_trials":1,"new_nominal_experiments":0,
+                    "experience_ledger_writes":1,"network_requests":0,
+                    "production_algorithm_changed":False,"auto_promoted":False,
+                    "approved_skill_count":0,"v1_accepted":False}
+        # After the original nominal and source-linked matrix work, use
+        # the existing reviewed comparison experience for one new typed
+        # compositional improvement. No live reviewer is replaced.
+        from .operation_improvement_learning import run_one as improve_one
+        try:
+            # Legacy isolated roots have no installed comparison context.
+            # Keep their original no-work behavior; the exact-root check
+            # inside the new learner remains fail-closed for direct calls.
+            improvement=(improve_one(root,now=now)
+                         if Path(root).resolve()==Path(__file__).resolve().parents[2] else None)
+        except (ValueError,OSError,sqlite3.Error,KeyError,TypeError) as exc:
+            return {"schema":SCHEMA,"status":"P11_IMPROVEMENT_REVIEW_HOLD_NO_GO",
+                    "reason":"COMPOSITIONAL_IMPROVEMENT_REVIEW_HELD",
+                    "error_type":type(exc).__name__,"new_experiments":0,
+                    "experience_ledger_writes":0,"network_requests":0,
+                    "auto_promoted":False,"production_algorithm_changed":False}
+        if improvement is not None:
+            trial=improvement["trial"]
+            return {"schema":SCHEMA,"status":"P11_FIRST_PARTY_EXPERIENCE_RECORDED_NO_GO",
+                    "experience_kind":"UCIE_COMPOSITIONAL_IMPROVEMENT",
+                    "hypothesis_id":improvement["hypothesis_id"],"domain":improvement["domain"],
+                    "experiment_receipt_sha256":improvement["receipt_sha256"],
+                    "comparison_outcome":trial["status"],"baseline_exact":trial["baseline_exact"],
+                    "candidate_exact":trial["candidate_exact"],"corrected_cases":trial["corrected_cases"],
+                    "regressions":trial["regressions"],"next_run_uses_prior_experience":True,
+                    "new_compositional_trials":1,"new_nominal_experiments":0,
+                    "experience_ledger_writes":1,"network_requests":0,"auto_promoted":False,
+                    "production_algorithm_changed":False,"approved_skill_count":0,"v1_accepted":False}
+    if plan is None:
+        return {"schema":SCHEMA,"status":"P11_NO_NEW_UNVERIFIED_LEADS",
+                "new_experiments":0,"network_requests":0,"auto_promoted":False}
+    if plan["best"] is None:
+        # Existing P10 recognizes this as a non-error review hold. Preserve
+        # all unreviewed leads; do not fabricate a new trial or reviewed row.
+        return {"schema":SCHEMA,"status":"P11_IMPROVEMENT_REVIEW_HOLD_NO_GO",
+                "reason":"NO_NOVEL_ELIGIBLE_NOMINAL_WORKLOAD",
+                "pending_lead_dispositions":plan["counts"],
+                "held_first_party_recipes":plan["held_recipes"],
+                "new_experiments":0,"improvement_proposals_written":0,
+                "experience_ledger_writes":0,"network_requests":0,
+                "auto_promoted":False,"production_algorithm_changed":False}
+    best,recipe,rows_count=plan["best"],plan["recipe"],plan["workload"]
+    if _parse(best["observed_at"])>now:
+        raise P11Error("selected lead observed after experiment time")
     outcome = evaluate_ucie_owned_recipe(
         recipe, rows=rows_count, queries=24, repeats=2)
     gate = assess_new(outcome, recipe=recipe, workload=rows_count)
@@ -463,11 +683,14 @@ def learn_one(root: Path, *, now: datetime | None = None) -> dict:
     digest = sha256(canonical.encode("ascii")).hexdigest()
     with closing(_conn(root)) as conn:
         conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute(
-            "SELECT reviewed FROM leads WHERE source=? AND pr_number=?",
-            (best["source"], best["pr_number"])).fetchone()
-        if row is None or row["reviewed"] != 0:
-            raise P11Error("lead changed during isolated experiment")
+        # Revalidate all receipt identities and the selected workload while
+        # holding the write lock; concurrent trials cannot commit a duplicate
+        # nominal cell or attach a result to changed public metadata.
+        current=_learning_selection(conn)
+        if (current is None or current["best"]!=best
+                or current["recipe"]!=recipe or current["workload"]!=rows_count
+                or current["history_sha256"]!=plan["history_sha256"]):
+            raise P11Error("learning plan changed during isolated experiment")
         conn.execute(
             "INSERT INTO experience(source,pr_number,recipe,workload,"
             "baseline_ops,candidate_ops,exact_equal,hypothesis_status,"
@@ -510,6 +733,8 @@ def learn_one(root: Path, *, now: datetime | None = None) -> dict:
         "exact_result_equivalence": equal,
         "synthetic_operations_reduced": improvement,
         "next_run_uses_prior_experience": True,
+        "learning_selection_policy": "COVERAGE_FIRST_NOMINAL_V01",
+        "pending_lead_dispositions_before_trial": plan["counts"],
         "improvement_gate_decision": gate["decision"],
         "improvement_proposal_created": improvement,
         "improvement_review_records_written": 1,
@@ -535,6 +760,8 @@ def status(root: Path) -> dict:
     with closing(sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True,
                                  timeout=0.25)) as conn:
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA query_only=ON")
+        conn.execute("BEGIN")
         cursor = conn.execute(
             "SELECT source_index,last_attempt_at,last_attempt_failed,total_public_gets FROM cursor"
         ).fetchone()
@@ -564,14 +791,14 @@ def status(root: Path) -> dict:
                          "FROM " + ERROR_TABLE + " WHERE slot=1").fetchone()
             if has_failure else None
         )
-        rate_info = rate_guard.view(
-            conn, source_index=cursor[0], now=datetime.now(timezone.utc))
-    now = datetime.now(timezone.utc)
-    quiet = (
-        cursor[2] == 0 and cursor[3] >= QUIET_MIN_GETS
-        and unchecked == 0
-        and (last_new is None or now >= _parse(last_new) + QUIET_AFTER)
-    )
+        now=datetime.now(timezone.utc)
+        rate_info = rate_guard.view(conn,source_index=cursor[0],now=now)
+        quiet = (
+            cursor[2] == 0 and cursor[3] >= QUIET_MIN_GETS
+            and (last_new is None or now >= _parse(last_new) + QUIET_AFTER)
+            and _only_coverage_deferred(conn,unchecked)
+        )
+        conn.execute("COMMIT")
     interval = QUIET_GET_INTERVAL if quiet else MIN_GET_INTERVAL
     next_due = (
         _stamp(_parse(cursor[1]) + interval) if cursor[1] else None
@@ -607,6 +834,7 @@ def status(root: Path) -> dict:
         "public_rate_budget_independently_verified": False,
         "total_successful_public_gets": cursor[3],
         "unverified_leads": leads, "awaiting_synthetic_experiment": unchecked,
+        "unreviewed_count_includes_deferred_leads": True,
         "first_party_experiences": events, "synthetic_equivalence_observed": good,
         "improvement_review_record_count": sum(review_counts.values()),
         "first_party_retest_proposals_not_adopted":

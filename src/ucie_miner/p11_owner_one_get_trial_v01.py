@@ -284,8 +284,12 @@ def apply_one(root: Path, *, expected_sha256: str, consent: str,
     now = datetime.now(timezone.utc) if now is None else now
     p11._stamp(now)
     root = _scope(root, mutation=True)
-    if root == owner.ROOT.resolve() and fetch is not None:
-        raise OneGetError("live root cannot inject network caller")
+    # Superseded live transport cannot consume a one-shot owner receipt
+    # before discovering that the common CORE ledger is now mandatory.
+    # The old offline fixture path remains available.
+    from .shared_core_authority import owner_runtime_requires_authority
+    if owner_runtime_requires_authority(root):
+        raise OneGetError("legacy one-GET owner route requires shared CORE review")
     with worker._single_instance(root / "runtime") as lock_acquired:
         if not lock_acquired:
             raise OneGetError("shared UCIE PublicMiner lock already held")

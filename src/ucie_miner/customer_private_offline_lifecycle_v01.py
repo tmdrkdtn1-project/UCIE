@@ -520,6 +520,56 @@ print(json.dumps({"verified_local_V04_GET_count":checks,
     return four,ui_read
 
 
+def _check_v2_signed_slot(child: Path, copied: Path, directory: Path,
+                          verified: dict) -> dict | None:
+    """Inspect exact signed B bytes; test actual installed runtime before selection.
+
+    Historical B wheels without V2 remain historical, not a V2-ready receipt.
+    The current CI explicitly requires the new B evidence. No live service,
+    customer data, new endpoint, external download or signature issuance.
+    """
+    from zipfile import ZipFile, BadZipFile
+    from . import customer_functional_ab_lifecycle_v01 as ab
+    if verified["product_version"] != ab.B_VERSION:
+        return None
+    wheel = copied / "wheels" / PRODUCT_NAMES[ab.B_VERSION]
+    if (wheel.is_symlink() or not wheel.is_file()
+            or sha256(_read(wheel, wheel_gate.MAX_WHEEL_BYTES)).hexdigest()
+            != verified["product_sha256"]):
+        raise OfflineProductLifecycleError("signed B wheel changed before V2 smoke")
+    try:
+        with ZipFile(wheel) as archive:
+            names = set(archive.namelist())
+            if "ucie_miner/ucie_v2_local_readonly_preview_v01.py" not in names:
+                return None
+            if "ucie_miner/customer_installed_health_v01.py" not in names:
+                raise OfflineProductLifecycleError("V2 B installed health module missing")
+            # Compare actual installed first-party source bytes to this signed
+            # wheel. Only the newly created recipient venv is read here.
+            site = directory / "venv" / "Lib" / "site-packages"
+            members = sorted(n for n in names
+                             if n.startswith(("ucie_miner/", "ucie_public/"))
+                             and n.endswith(".py"))
+            if not members or len(members) > full.runtime.MAX_SOURCE_FILES:
+                raise OfflineProductLifecycleError("V2 installed source inventory budget")
+            for name in members:
+                path = site / name
+                _parent_safe(path)
+                if _read(path, full.runtime.MAX_FILE_BYTES) != archive.read(name):
+                    raise OfflineProductLifecycleError("V2 installed source bytes mismatch")
+    except (BadZipFile, OSError, KeyError) as exc:
+        raise OfflineProductLifecycleError("signed V2 wheel cannot be read") from exc
+    native = full._check_native(full._run(
+        [str(child), "-I", "-B", "-c", full.NATIVE_PROBE],
+        directory, _env(), "signed B native dependency probe"))
+    preview = ab._smoke_v2_preview(child, directory, _env())
+    return {"schema": "UCIE_SIGNED_SLOT_V2_TECHNICAL_SMOKE_V01",
+            "product_sha256": verified["product_sha256"],
+            "installed_source_files_verified": len(members),
+            "native_dependencies": native, "preview": preview,
+            "customer_distribution_authorized": False}
+
+
 def install_or_update(
     recipient:Path,bundle:Path,*,python:Path,public_pem:bytes,
     expected_owner_key_id:str,expected_recipient_token_sha256:str,
@@ -582,6 +632,7 @@ def install_or_update(
     ui.mkdir(parents=True)
     (ui/".git").mkdir()
     four,local=_installed_smoke(child,ui,slot_dir)
+    v2_check=_check_v2_signed_slot(child,copied,slot_dir,verified)
     receipt={
         "schema": SCHEMA,
         "slot":slot, "product_wheel_sha256":verified["product_sha256"],
@@ -593,6 +644,10 @@ def install_or_update(
         "human_release_approval_proven":False,
         "customer_distribution_authorized":False,
     }
+    if v2_check is not None:
+        # Keep the historical receipt size and format. Bind the concise
+        # technical receipt to the exact signed product wheel; no new rights.
+        receipt["v2_technical_smoke_sha256"]=sha256(_canon(v2_check)).hexdigest()
     (slot_dir/"receipt.json").write_bytes(_canon(receipt))
     script=root/LAUNCHER_NAME
     if not script.exists() and not script.is_symlink():
@@ -608,6 +663,7 @@ def install_or_update(
         "four_pillars_exercised":True,
         "local_v04_gets":4,
         "real_offline_pip_installed":True,
+        "v2_technical_smoke":v2_check,
         "customer_distribution_authorized":False,
     }
 

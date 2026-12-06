@@ -228,6 +228,29 @@ class SharedCoreRealFetcherTests(TestCase):
 
     def test_11_owner_interval_and_failed_receipt_never_retry(self):
         calls = []
+        # CORE no longer grants an owner cycle from a flag alone. Seed a
+        # disposable reviewed carryover receipt and a fresh synthetic budget.
+        operation = "a" * 64
+        now = datetime.now(timezone.utc)
+        self.epoch = int(now.timestamp())
+        self._bootstrap()
+        prior = {
+            "schema": "UCIE_MINER_CYCLE_V1",
+            "status": "COLLECTED_UNVERIFIED",
+            "started_utc": (now - timedelta(minutes=62)).isoformat(),
+            "finished_utc": (now - timedelta(minutes=61)).isoformat(),
+            "sources_checked": 1, "new_candidates": 0,
+            "consecutive_failures": 0, "verification_pass": 0,
+            "production_approved": False, "owner_base_recovery": True,
+            "owner_recovery_operation_sha256": operation,
+            "stage10_403_carried_forward": True,
+            "stage10_status": "STAGE10_HOURLY_FAILED_NO_GO",
+            "stage10_error_type": "DiscoveryError",
+            "stage10_error_category": "UPSTREAM_HTTP_403",
+            "stage10_error_phase": "STAGE10_BATCH",
+        }
+        (self.root / "runtime" / "last_run.json").write_text(
+            json.dumps(prior), encoding="utf-8")
         def completed(_root):
             calls.append("collect")
             return {
@@ -245,12 +268,16 @@ class SharedCoreRealFetcherTests(TestCase):
             return path
         first = run_cycle(
             self.root, collect=completed, write_report=write_report,
-            enforce_schedule=True, owner_base_core_hourly=True)
+            enforce_schedule=True, effective_interval_minutes=60,
+            owner_base_hourly_operation_sha256=operation,
+            owner_base_core_hourly=True)
         self.assertEqual(first["status"], "COLLECTED_UNVERIFIED")
         self.assertEqual(first["owner_pilot_gets_attempted"], 1)
         second = run_cycle(
             self.root, collect=lambda _: self.fail("NO REPEAT GET"),
             write_report=write_report, enforce_schedule=True,
+            effective_interval_minutes=60,
+            owner_base_hourly_operation_sha256=operation,
             owner_base_core_hourly=True)
         self.assertEqual(second["status"], "SKIPPED_NOT_DUE")
         self.assertEqual(calls, ["collect"])
@@ -262,6 +289,8 @@ class SharedCoreRealFetcherTests(TestCase):
         result = run_cycle(
             self.root, collect=lambda _: self.fail("STICKY FAIL"),
             write_report=write_report, enforce_schedule=True,
+            effective_interval_minutes=60,
+            owner_base_hourly_operation_sha256=operation,
             owner_base_core_hourly=True)
         self.assertEqual(result["status"],
                          "SKIPPED_PUBLIC_RATE_OWNER_REVIEW_NO_GET")
@@ -270,6 +299,10 @@ class SharedCoreRealFetcherTests(TestCase):
                          "COLLECTION_FAILED")
 
     def test_12_wrong_old_stage10_rate_hold_blocks_owner_pilot(self):
+        operation = "a" * 64
+        with self.assertRaises(ValueError):
+            run_cycle(self.root, collect=lambda _: self.fail("NO GET"),
+                      enforce_schedule=True, owner_base_core_hourly=True)
         prior = {
             "schema": "UCIE_MINER_CYCLE_V1",
             "status": "COLLECTED_UNVERIFIED",
@@ -283,7 +316,9 @@ class SharedCoreRealFetcherTests(TestCase):
             json.dumps(prior), encoding="utf-8")
         result = run_cycle(
             self.root, collect=lambda _: self.fail("NO GET"),
-            enforce_schedule=True, owner_base_core_hourly=True)
+            enforce_schedule=True, effective_interval_minutes=60,
+            owner_base_hourly_operation_sha256=operation,
+            owner_base_core_hourly=True)
         self.assertEqual(result["status"],
                          "SKIPPED_PUBLIC_RATE_OWNER_REVIEW_NO_GET")
         self.assertFalse((self.root / "runtime" / NAME).exists())
