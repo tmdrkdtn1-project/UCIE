@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
 import urllib.error
 from pathlib import Path
 import sys
@@ -226,6 +227,212 @@ class MinerWorkerTests(unittest.TestCase):
         # OS released its lock and the next run can proceed
         result = run_cycle(self.repo, collect=valid_collection, write_report=local_report)
         self.assertEqual(result["status"], "COLLECTED_UNVERIFIED")
+
+    def test_hourly_opt_in_guards_intermediate_task_triggers(self):
+        now=datetime.now(timezone.utc)
+        root=self.repo/"runtime"
+        root.mkdir(exist_ok=True)
+        old={
+            "schema":"UCIE_MINER_CYCLE_V1",
+            "status":"COLLECTED_UNVERIFIED",
+            "started_utc":(now-timedelta(minutes=10,seconds=10)).isoformat(),
+            "finished_utc":(now-timedelta(minutes=10)).isoformat(),
+            "consecutive_failures":0,"verification_pass":0,
+            "production_approved":False,
+        }
+        (root/"last_run.json").write_text(json.dumps(old),encoding="utf-8")
+        before=(root/"last_run.json").read_bytes()
+        hourly=run_cycle(
+            self.repo,collect=lambda _root:self.fail("hourly must not GET"),
+            write_report=lambda _root:self.fail("hourly must not report"),
+            enforce_schedule=True,effective_interval_minutes=60)
+        self.assertEqual(hourly["status"],"SKIPPED_NOT_DUE")
+        self.assertEqual(hourly["effective_interval_minutes"],60)
+        self.assertGreater(hourly["retry_after_seconds"],40*60)
+        self.assertEqual((root/"last_run.json").read_bytes(),before)
+        legacy=run_cycle(
+            self.repo,collect=valid_collection,write_report=local_report,
+            enforce_schedule=True)
+        self.assertEqual(legacy["status"],"COLLECTED_UNVERIFIED")
+        self.assertNotIn("effective_interval_minutes",legacy)
+
+    def test_hourly_opt_in_never_clears_old_stage10_http403(self):
+        now=datetime.now(timezone.utc)
+        root=self.repo/"runtime"
+        root.mkdir(exist_ok=True)
+        prior={
+            "schema":"UCIE_MINER_CYCLE_V1",
+            "status":"COLLECTED_UNVERIFIED",
+            "started_utc":(now-timedelta(hours=2)).isoformat(),
+            "finished_utc":(now-timedelta(hours=2,seconds=1)).isoformat(),
+            "stage10_status":"STAGE10_HOURLY_FAILED_NO_GO",
+            "stage10_error_category":"UPSTREAM_HTTP_403",
+            "stage10_403_carried_forward":True,
+            "owner_base_recovery":True,
+            "consecutive_failures":0,"verification_pass":0,
+            "production_approved":False,
+        }
+        (root/"last_run.json").write_text(json.dumps(prior),encoding="utf-8")
+        before=(root/"last_run.json").read_bytes()
+        result=run_cycle(
+            self.repo,collect=lambda _root:self.fail("rate HOLD must stop GET"),
+            write_report=lambda _root:self.fail("rate HOLD must not report"),
+            enforce_schedule=True,effective_interval_minutes=60)
+        self.assertEqual(result["status"],
+                         "SKIPPED_PUBLIC_RATE_OWNER_REVIEW_NO_GET")
+        self.assertEqual(result["public_gets_this_run"],0)
+        self.assertEqual((root/"last_run.json").read_bytes(),before)
+
+    def test_hourly_opt_in_rejects_unsupported_modes(self):
+        for mode in (True,0,15,61,"60",None):
+            with self.subTest(mode=mode),self.assertRaises(ValueError):
+                run_cycle(self.repo,collect=valid_collection,
+                          write_report=local_report,enforce_schedule=True,
+                          effective_interval_minutes=mode)
+        with self.assertRaises(ValueError):
+            run_cycle(self.repo,collect=valid_collection,
+                      write_report=local_report,
+                      effective_interval_minutes=60)
+        self.assertFalse((self.repo/"runtime"/"last_run.json").exists())
+
+    def _owner_pilot_prior(self):
+        now=datetime.now(timezone.utc)
+        runtime=self.repo/"runtime"
+        runtime.mkdir(exist_ok=True)
+        op="d"*64
+        prior={
+            "schema":"UCIE_MINER_CYCLE_V1",
+            "status":"COLLECTED_UNVERIFIED",
+            "started_utc":(now-timedelta(minutes=62)).isoformat(),
+            "finished_utc":(now-timedelta(minutes=61)).isoformat(),
+            "sources_checked":1,"new_candidates":1,
+            "consecutive_failures":0,"verification_pass":0,
+            "production_approved":False,
+            "owner_base_recovery":True,
+            "owner_recovery_operation_sha256":op,
+            "stage10_403_carried_forward":True,
+            "stage10_status":"STAGE10_HOURLY_FAILED_NO_GO",
+            "stage10_error_type":"DiscoveryError",
+            "stage10_error_category":"UPSTREAM_HTTP_403",
+            "stage10_error_phase":"STAGE10_BATCH",
+        }
+        (runtime/"last_run.json").write_text(
+            json.dumps(prior),encoding="utf-8")
+        return op
+
+    def test_owner_hourly_base_only_pilot_one_source_keeps_403_hold(self):
+        op=self._owner_pilot_prior()
+        def base_only(root):
+            r=valid_collection(root)
+            r["owner_pilot_gets_attempted"]=1
+            return r
+        output=run_cycle(
+            self.repo,collect=base_only,write_report=local_report,
+            enforce_schedule=True,effective_interval_minutes=60,
+            owner_base_hourly_operation_sha256=op)
+        self.assertEqual(output["status"],"COLLECTED_UNVERIFIED")
+        self.assertEqual(output["sources_checked"],1)
+        self.assertTrue(output["owner_base_hourly_pilot"])
+        self.assertEqual(output["owner_pilot_gets_attempted"],1)
+        self.assertEqual(output["owner_recovery_operation_sha256"],op)
+        self.assertTrue(output["stage10_403_carried_forward"])
+        self.assertEqual(output["stage10_error_category"],"UPSTREAM_HTTP_403")
+        default=run_cycle(
+            self.repo,collect=lambda _:self.fail("old 403 still holds"),
+            write_report=local_report,enforce_schedule=True)
+        self.assertEqual(default["status"],
+                         "SKIPPED_PUBLIC_RATE_OWNER_REVIEW_NO_GET")
+        later=run_cycle(
+            self.repo,collect=lambda _:self.fail("hourly not due"),
+            write_report=local_report,enforce_schedule=True,
+            effective_interval_minutes=60,
+            owner_base_hourly_operation_sha256=op)
+        self.assertEqual(later["status"],"SKIPPED_NOT_DUE")
+        self.assertEqual(later["effective_interval_minutes"],60)
+
+    def test_owner_hourly_mismatch_and_two_source_payload_fail_closed(self):
+        op=self._owner_pilot_prior()
+        prior=(self.repo/"runtime"/"last_run.json").read_bytes()
+        denied=run_cycle(
+            self.repo,collect=lambda _:self.fail("wrong op must not GET"),
+            write_report=local_report,enforce_schedule=True,
+            effective_interval_minutes=60,
+            owner_base_hourly_operation_sha256="e"*64)
+        self.assertEqual(denied["public_gets_this_run"],0)
+        self.assertEqual(denied["status"],
+                         "SKIPPED_PUBLIC_RATE_OWNER_REVIEW_NO_GET")
+        self.assertEqual((self.repo/"runtime"/"last_run.json").read_bytes(),
+                         prior)
+        def oversized(_root):
+            return {**valid_collection(_root),
+                    "sources_checked":2,"owner_pilot_gets_attempted":4}
+        outcome=run_cycle(
+            self.repo,collect=oversized,write_report=local_report,
+            enforce_schedule=True,effective_interval_minutes=60,
+            owner_base_hourly_operation_sha256=op)
+        self.assertEqual(outcome["status"],"COLLECTION_FAILED")
+        self.assertTrue(outcome["stage10_403_carried_forward"])
+        blocked=run_cycle(
+            self.repo,collect=lambda _:self.fail("pilot cannot retry failure"),
+            write_report=local_report,enforce_schedule=True,
+            effective_interval_minutes=60,
+            owner_base_hourly_operation_sha256=op)
+        self.assertEqual(blocked["public_gets_this_run"],0)
+        self.assertEqual(blocked["status"],
+                         "SKIPPED_PUBLIC_RATE_OWNER_REVIEW_NO_GET")
+
+    def test_pilot_error_reason_and_get_count_sealed_in_receipt(self):
+        from ucie_miner.core import MiningError
+        operation=self._owner_pilot_prior()
+        private_marker="UCIE_PRIVATE_UNTRUSTED_TOKEN_DO_NOT_RETAIN"
+        def bounded_failure(_root):
+            error=MiningError(private_marker)
+            error.ucie_owner_pilot_reason_code="PILOT_LOW_PRIMARY_REMAINING"
+            error.ucie_owner_pilot_gets_attempted=1
+            raise error
+        result=run_cycle(
+            self.repo,collect=bounded_failure,write_report=local_report,
+            enforce_schedule=True,effective_interval_minutes=60,
+            owner_base_hourly_operation_sha256=operation)
+        self.assertEqual(result["status"],"COLLECTION_FAILED")
+        self.assertEqual(result["error_type"],"MiningError")
+        self.assertEqual(result["owner_pilot_gets_attempted"],1)
+        self.assertEqual(result["owner_pilot_failure_reason_code"],
+                         "PILOT_LOW_PRIMARY_REMAINING")
+        self.assertTrue(result["stage10_403_carried_forward"])
+        raw=(self.repo/"runtime"/"last_run.json").read_text("utf-8")
+        self.assertNotIn(private_marker,raw)
+        self.assertNotIn("https://",raw)
+        self.assertEqual(result,json.loads(raw))
+        previous=raw.encode("utf-8")
+        denied=run_cycle(
+            self.repo,collect=lambda _root:self.fail("failed cycle is held"),
+            write_report=local_report,enforce_schedule=True,
+            effective_interval_minutes=60,
+            owner_base_hourly_operation_sha256=operation)
+        self.assertEqual(denied["status"],
+                         "SKIPPED_PUBLIC_RATE_OWNER_REVIEW_NO_GET")
+        self.assertEqual(previous,
+                         (self.repo/"runtime"/"last_run.json").read_bytes())
+
+    def test_untrusted_pilot_reason_and_get_count_not_persisted(self):
+        from ucie_miner.core import MiningError
+        operation=self._owner_pilot_prior()
+        secret="PRIVATE_RESPONSE_TEXT_DO_NOT_STORE"
+        def forged(_root):
+            error=MiningError(secret)
+            error.ucie_owner_pilot_reason_code="PILOT_UNTRUSTED_"+secret
+            error.ucie_owner_pilot_gets_attempted=999
+            raise error
+        receipt=run_cycle(
+            self.repo,collect=forged,write_report=local_report,
+            enforce_schedule=True,effective_interval_minutes=60,
+            owner_base_hourly_operation_sha256=operation)
+        self.assertEqual(receipt["status"],"COLLECTION_FAILED")
+        self.assertNotIn("owner_pilot_failure_reason_code",receipt)
+        self.assertNotIn("owner_pilot_gets_attempted",receipt)
+        self.assertNotIn(secret,
+                         (self.repo/"runtime"/"last_run.json").read_text())
 
     def test_local_symlink_is_rejected(self):
         with tempfile.TemporaryDirectory() as outside:
