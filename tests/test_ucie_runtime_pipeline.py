@@ -207,37 +207,82 @@ class P10WorkerTests(unittest.TestCase):
         self.init()
         shutil.copytree(Path(__file__).resolve().parents[1] / "src",
                         self.root / "src")
-        t = time.monotonic()
-        out = p.dispatch_tick(self.root)
-        elapsed = time.monotonic() - t
-        self.assertEqual(out["workers_launched"], 3)
-        self.assertLess(elapsed, 5.0)
-        # All children must settle before synthetic temp directory cleanup.
-        last = None
-        deadline = time.monotonic() + 25
-        while time.monotonic() < deadline:
+        # Retain subprocess handles in the *test* until the separate workers
+        # exit. Dispatch itself must still be nonblocking and never wait.
+        popen_original = subprocess.Popen
+        supervisors = []
+
+        def retain_supervisor(*args, **kwargs):
+            proc = popen_original(*args, **kwargs)
+            supervisors.append(proc)
+            return proc
+
+        try:
+            with patch.object(p.subprocess, "Popen", side_effect=retain_supervisor):
+                t = time.monotonic()
+                out = p.dispatch_tick(self.root)
+                elapsed = time.monotonic() - t
+
+            self.assertEqual(out["workers_launched"], 3)
+            self.assertEqual(len(supervisors), 3)
+            self.assertLess(elapsed, 5.0)
+            self.assertEqual(out["jobs_executed_in_dispatcher"], 0)
+
+            # Wait on test-owned handles, not in dispatch_tick. This prevents
+            # Python finalizing still-live Popen objects before fixture cleanup.
+            for proc in supervisors:
+                self.assertEqual(proc.wait(timeout=25), 0)
+
             last = q.inspect_queue(self.root)
-            if last["counts"]["RUNNING"] == 0:
-                break
-            time.sleep(0.15)
-        self.assertIsNotNone(last)
-        self.assertEqual(last["counts"]["RUNNING"], 0, last)
-        self.assertGreaterEqual(
-            last["counts"]["PENDING"] + last["counts"]["SUCCEEDED"], 3)
-        self.assertEqual(out["jobs_executed_in_dispatcher"], 0)
+            self.assertEqual(last["counts"]["RUNNING"], 0, last)
+            self.assertGreaterEqual(
+                last["counts"]["PENDING"] + last["counts"]["SUCCEEDED"], 3)
+        finally:
+            # Only terminate processes created by this synthetic test.
+            for proc in supervisors:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait(timeout=5)
 
     def test_scheduler_entrypoint_binds_exact_ucie_source_without_task_environment(self):
         scripts = Path(__file__).resolve().parents[1] / "scripts"
         wrapper = (scripts / "internal_minute_tick.py").read_text(encoding="utf-8")
         installer = (scripts / "install_internal_minute_task.ps1").read_text(encoding="utf-8")
         self.assertIn('sys.path.insert(0, str(ROOT / "src"))', wrapper)
-        self.assertIn('expected = Path("D:/UCIE").resolve()', wrapper)
+        # Validate the current entrypoint's actual fail-closed root behavior,
+        # not the spelling of a superseded temporary variable.
+        import importlib.util
+        from types import SimpleNamespace
+        entry = scripts / "internal_minute_tick.py"
+        spec = importlib.util.spec_from_file_location("ucie_p10_entrypoint_test", entry)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        self.assertEqual(mod.ROOT, entry.resolve().parents[1])
+        with patch.object(mod, "os", SimpleNamespace(name="nt")), \
+             patch.object(mod, "sys", SimpleNamespace(argv=["tick"], stdout=None, path=[])), \
+             patch.object(mod, "Path") as path:
+            path.return_value.resolve.return_value = self.root
+            with patch.object(mod, "ROOT", self.root), \
+                 patch.object(mod, "_linked", return_value=False):
+                self.assertTrue(mod._root_valid())
+                path.assert_called_with("D:/UCIE")
+            with patch.object(mod, "ROOT", self.root / "wrong"), \
+                 patch.object(mod, "_linked", return_value=False), \
+                 patch.object(p, "dispatch_tick") as dispatch:
+                self.assertFalse(mod._root_valid())
+                self.assertEqual(mod.main(), 2)
+                dispatch.assert_not_called()
+            with patch.object(mod, "ROOT", self.root), \
+                 patch.object(mod, "_linked", return_value=True), \
+                 patch.object(p, "dispatch_tick") as dispatch:
+                self.assertFalse(mod._root_valid())
+                self.assertEqual(mod.main(), 2)
+                dispatch.assert_not_called()
         self.assertIn("from ucie_miner.runtime_pipeline import dispatch_tick", wrapper)
         self.assertIn("internal_minute_tick.py", installer)
         self.assertIn("New-TimeSpan -Minutes 1", installer)
         self.assertIn("MultipleInstances IgnoreNew", installer)
-        # A backward-compatible, explicit read-only source-stage switch does
-        # not alter the original opt-in minute task installer semantics.
+        # Keep the B6 source-portability preview read-only and explicit.
         self.assertIn("param([switch]$Install, [switch]$StagePreview)", installer)
         self.assertIn("if ($StagePreview)", installer)
         self.assertIn("UCIE_STAGE_PREVIEW_MUTATING_ACTION_DENIED", installer)
