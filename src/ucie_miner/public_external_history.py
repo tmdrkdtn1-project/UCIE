@@ -71,7 +71,8 @@ def public_history_url(source: str, page: int) -> str:
             f"state=closed&sort=updated&direction=desc&per_page=20&page={page}")
 
 
-def fetch_public_history_page(url: str) -> tuple[list, int | None]:
+def fetch_public_history_page(url: str, *, core_quota=None,
+                              core_role="STAGE13") -> tuple[list, int | None]:
     """One anonymous GET to exact pinned five-repo historical PR route."""
     if not isinstance(url, str) or url not in {
         public_history_url(source, page)
@@ -83,6 +84,15 @@ def fetch_public_history_page(url: str) -> tuple[list, int | None]:
         "User-Agent": "UCIE-PUBLIC-HISTORY-READONLY/0.1",
         "X-GitHub-Api-Version": "2022-11-28",
     }, method="GET")
+    if core_quota is not None:
+        if core_role != "STAGE13":
+            raise DiscoveryError("history CORE role mismatch")
+        from .public_discovery import _stage10_core_json_get
+        rows = _stage10_core_json_get(req, cap=MAX_BYTES, quota=core_quota,
+                                      error_type=DiscoveryError, role=core_role)
+        if not isinstance(rows, list) or len(rows) > PR_CAP:
+            raise DiscoveryError("unexpected historical PR page size")
+        return rows, core_quota.inspect()["remaining_estimate"]
     try:
         with urllib.request.build_opener(NoRedirect).open(req, timeout=12) as resp:
             if resp.status != 200 or "json" not in resp.headers.get("Content-Type", ""):
@@ -247,7 +257,8 @@ def inspect_external_history(root: Path) -> dict:
             "production_approved": False}
 
 
-def optional_external_history_backfill(root: Path, *, fetch=None) -> dict:
+def optional_external_history_backfill(root: Path, *, fetch=None,
+                                       followup_budget=None) -> dict:
     """One strictly opt-in cursor-bounded five-source public archive cycle.
 
     Each successful page and its next-page cursor commit atomically. A remote
@@ -257,7 +268,19 @@ def optional_external_history_backfill(root: Path, *, fetch=None) -> dict:
     if not _marker_enabled(root):
         return {"status": "STAGE13_EXTERNAL_HISTORY_DISABLED",
                 "approved_rules": 0, "production_approved": False}
-    if fetch is None:
+    if followup_budget is not None:
+        if fetch is not None:
+            raise DiscoveryError("shared CORE history requires original transport")
+        from .shared_core_followup import FollowupBudget
+        if (not isinstance(followup_budget, FollowupBudget)
+                or Path(root).resolve() != followup_budget.quota.root.resolve()):
+            raise DiscoveryError("shared CORE history root mismatch")
+        if not followup_budget.admitted("STAGE13"):
+            return {"status": "EXTERNAL_HISTORY_RATE_BUDGET_PAUSED_NO_GO",
+                    "external_gets": 0, "new_unverified_evidence_revisions": 0,
+                    "approved_rules": 0, "production_approved": False}
+        fetch = lambda url: followup_budget.fetch("STAGE13", fetch_public_history_page, url)
+    elif fetch is None:
         fetch = fetch_public_history_page
     new = not path.exists()
     now = datetime.now(timezone.utc)

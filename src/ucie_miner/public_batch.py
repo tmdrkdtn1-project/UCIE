@@ -58,7 +58,7 @@ def build_public_batch(*, metadata_fetch=public_feed_get,
                        now=None, backfill_pages=1,
                        include_git_commits=False,
                        git_commit_fetch=fetch_public_evidence,
-                       opted_out_git_commits=()):
+                       opted_out_git_commits=(), shared_core_quota=None):
     """On-demand public research; at most 15 + 4*3 external GETs.
 
     Metadata and evidence fetch callbacks are explicitly injected for CI.
@@ -84,6 +84,36 @@ def build_public_batch(*, metadata_fetch=public_feed_get,
             or any(not isinstance(sha, str) or not SHA40.fullmatch(sha)
                    for sha in opted_out_git_commits)):
         raise DiscoveryError("invalid public Git commit opt-outs")
+    core_attempts = 0
+    core_failed = False
+    if shared_core_quota is not None:
+        from .shared_core_quota import SharedCoreQuota, STAGE10_MAX_GETS
+        if (not isinstance(shared_core_quota, SharedCoreQuota)
+                or root is None or Path(root).resolve() != shared_core_quota.root.resolve()
+                or tuple(sources) != SOURCES or max_enrich != 1
+                or include_docs or include_advisories or backfill_pages != 1
+                or not include_git_commits
+                or metadata_fetch is not public_feed_get
+                or evidence_fetch is not fetch_public_evidence
+                or git_commit_fetch is not fetch_public_evidence):
+            raise DiscoveryError("invalid shared CORE Stage10 batch contract")
+        if not shared_core_quota.stage10_admission()["admitted_preview"]:
+            raise DiscoveryError("shared CORE Stage10 batch not admitted")
+
+        def budgeted(transport, url):
+            nonlocal core_attempts, core_failed
+            if core_failed or core_attempts >= STAGE10_MAX_GETS:
+                raise DiscoveryError("shared CORE Stage10 batch held")
+            core_attempts += 1
+            try:
+                return transport(url, core_quota=shared_core_quota)
+            except Exception:
+                core_failed = True
+                raise
+
+        metadata_fetch = lambda url: budgeted(public_feed_get, url)
+        evidence_fetch = lambda url: budgeted(fetch_public_evidence, url)
+        git_commit_fetch = evidence_fetch
     opts = set(opted_out_sources)
     denied = _key_list(opted_out_prs, kind="opt-outs")
     reviewed = _key_list(already_reviewed_prs, kind="review history")
@@ -193,8 +223,17 @@ def build_public_batch(*, metadata_fetch=public_feed_get,
     scheduled_reads_limit = len(requested) * backfill_pages + max_enrich * (2
         + int(include_docs) + int(include_advisories)) + int(
             include_git_commits and "git/git" in requested)
+    # Enrichment's legacy incomplete-evidence path may catch a transport
+    # exception. A shared-budget batch must never stage after such a failure.
+    if shared_core_quota is not None and (
+            core_failed or not 1 <= core_attempts <= STAGE10_MAX_GETS
+            or shared_core_quota.inspect()["phase"] != "READY"):
+        raise DiscoveryError("shared CORE Stage10 batch failed closed")
     # Receipt hashes are dedupe hints; not signatures or proof of upstream fix.
     return {
+        **({"shared_core_stage10": True,
+            "shared_core_get_attempts": core_attempts}
+           if shared_core_quota is not None else {}),
         "schema": "UCIE_PUBLIC_RESEARCH_BATCH_PREVIEW_V1",
         "status": "READ_ONLY_RESEARCH_CANDIDATES_NO_GO",
         "sources_requested": list(sources),

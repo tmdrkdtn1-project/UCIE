@@ -74,7 +74,7 @@ def official_urls(source, release_page=1):
     )
 
 
-def fetch_official_public(url):
+def fetch_official_public(url, *, core_quota=None, core_role="STAGE14"):
     """Single fixed public GET; return bytes and inspected rate budget only."""
     allowed = set()
     for source in SOURCES:
@@ -90,6 +90,14 @@ def fetch_official_public(url):
         "Accept": "application/vnd.github+json" if url.startswith("https://api.github.com/") else "text/html, text/plain",
         "X-GitHub-Api-Version": "2022-11-28",
     }, method="GET")
+    if core_quota is not None:
+        if core_role != "STAGE14" or not url.startswith("https://api.github.com/"):
+            raise DiscoveryError("official CORE role mismatch or non-CORE route")
+        from .public_discovery import _stage10_core_json_get
+        raw = _stage10_core_json_get(req, cap=BYTE_CAP, quota=core_quota,
+                                     error_type=DiscoveryError, role=core_role,
+                                     return_raw=True)
+        return raw, core_quota.inspect()["remaining_estimate"]
     try:
         with urllib.request.build_opener(NoRedirect).open(req, timeout=12) as rsp:
             if rsp.status != 200:
@@ -277,11 +285,27 @@ def inspect_official_sources(root):
     }
 
 
-def optional_official_evidence_cycle(root, *, fetch=fetch_official_public):
+def optional_official_evidence_cycle(root, *, fetch=fetch_official_public,
+                                     followup_budget=None):
     path = _path(root)
     if not _opted_in(root):
         return {"status": "STAGE14_OFFICIAL_DISABLED",
                 "approved_rules": 0, "production_approved": False}
+    if followup_budget is not None:
+        from .shared_core_followup import FollowupBudget
+        if (fetch is not fetch_official_public
+                or not isinstance(followup_budget, FollowupBudget)
+                or Path(root).resolve() != followup_budget.quota.root.resolve()):
+            raise DiscoveryError("shared CORE official transport/root mismatch")
+        if not followup_budget.admitted("STAGE14"):
+            return {"status": "STAGE14_OFFICIAL_RATE_PAUSED_NO_GO",
+                    "official_gets": 0, "new_metadata_revisions": 0,
+                    "rate_budget_paused": True, "approved_rules": 0,
+                    "production_approved": False}
+        fetch = lambda url: (
+            followup_budget.fetch("STAGE14", fetch_official_public, url)
+            if url.startswith("https://api.github.com/")
+            else followup_budget.fetch_document(fetch_official_public, url))
     is_new = not path.exists()
     try:
         with closing(sqlite3.connect(path.as_uri() + ("?mode=rwc" if is_new else "?mode=rw"),
@@ -345,11 +369,17 @@ def optional_official_evidence_cycle(root, *, fetch=fetch_official_public):
                         break
                 except (DiscoveryError, ValueError):
                     failures.append(kind)
+                    if followup_budget is not None:
+                        followup_budget.stopped = True
+                        break
                     continue
-            db.execute("BEGIN IMMEDIATE")
-            db.execute("UPDATE cycle_state SET source_index=? WHERE slot=1",
-                       ((source_index + 1) % len(SOURCES),))
-            db.commit()
+            # Keep the source cursor on a shared-CORE failure or pause; the
+            # previously committed release page still retains its progress.
+            if followup_budget is None or not (failures or paused):
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("UPDATE cycle_state SET source_index=? WHERE slot=1",
+                           ((source_index + 1) % len(SOURCES),))
+                db.commit()
     except sqlite3.DatabaseError as exc:
         raise DiscoveryError("isolated official evidence metadata DB failed") from exc
     return {
