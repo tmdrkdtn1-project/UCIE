@@ -1,0 +1,8 @@
+# Preserve exact bytes for the bounded asyncio revision review source pins.
+/src/ucie_miner/static_asyncio_resource.py text eol=lf
+/src/ucie_miner/static_asyncio_resource_review_v03.py text eol=lf
+/src/ucie_miner/static_asyncio_resource_review_v04.py text eol=lf
+/src/ucie_miner/ucie_asyncio_revision_fixtures_v01.py text eol=lf
+/src/ucie_miner/ucie_asyncio_revision_review_v01.py text eol=lf
+/tests/test_ucie_asyncio_revision_review_v01.py text eol=lf
+/tests/test_ucie_asyncio_revision_compatibility_v01.py text eol=lf
