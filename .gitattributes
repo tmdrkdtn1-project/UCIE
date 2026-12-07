@@ -9,3 +9,8 @@
 /src/ucie_miner/ucie_asyncio_p11_readonly_v01.py text eol=lf
 /src/ucie_miner/ucie_asyncio_revision_learning_v01.py text eol=lf
 /src/ucie_miner/ucie_asyncio_revision_experience_v01.py text eol=lf
+# Preserve the pinned revision acceptance runner and receipt journal bytes.
+/scripts/ucie_revision_acceptance_runner_v01.py text eol=lf
+/scripts/ucie_revision_receipt_reader_v01.py text eol=lf
+/scripts/ucie_revision_receipt_journal_v01.py text eol=lf
+/tests/test_ucie_revision_receipt_journal_v01.py text eol=lf
