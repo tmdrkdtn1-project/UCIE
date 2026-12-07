@@ -25,9 +25,10 @@ def feedback(related=True, mismatches=0):
                independent_qa=False, export_allowed=False)
     row['receipt_sha256'] = review.digest(row)
     return dict(status='P11_EXPERIENCE_REUSE_ADVISORY_NOT_ADOPTED', recorded_experiments=1,
-                receipt_hash_matches=1, receipt_hash_unmatched=0, recommendations_available=True,
-                operation_matrix_history=dict(record_count=1, records=[row], auto_promoted=False,
-                                              production_adopted=False))
+                receipt_hash_matches=1, receipt_hash_unmatched=0, recommendations_available=True, history_projection_scope=bridge.HISTORY_SCOPE,
+                automatic_operation_matrix_history=dict(record_count=1, records=[row], auto_promoted=False,
+                                              production_adopted=False, initial_observation_included=False,
+                                              full_history_validated=False))
 
 
 class LearningBridgeTests(unittest.TestCase):
@@ -78,7 +79,7 @@ class LearningBridgeTests(unittest.TestCase):
 
     def test_unavailable_and_disabled_history_prevent_trial(self):
         for value in ({}, {'status':'P11_FEEDBACK_NOT_ENABLED'},
-                      {**feedback(), 'operation_matrix_history':None}):
+                      {**feedback(), 'automatic_operation_matrix_history':None}):
             with self.subTest(value=value), patch.object(bridge,'_read_history',return_value=value), \
                  patch.object(review,'build_review_bundle',side_effect=AssertionError('trial')):
                 r=self.verify(bridge.prepare_review(include_history=True,run_fixed_trial=True))
@@ -93,13 +94,13 @@ class LearningBridgeTests(unittest.TestCase):
         self.assertEqual(r['status'],'HISTORICAL_CONTEXT_HOLD')
 
     def test_tampered_related_digest_holds(self):
-        v=feedback();v['operation_matrix_history']['records'][0]['receipt_sha256']='0'*64
+        v=feedback();v['automatic_operation_matrix_history']['records'][0]['receipt_sha256']='0'*64
         with patch.object(bridge,'_read_history',return_value=v):
             r=self.verify(bridge.prepare_review(include_history=True))
         self.assertEqual(r['status'],'HISTORICAL_CONTEXT_HOLD')
 
     def test_duplicate_matrix_hold(self):
-        v=feedback();history=v['operation_matrix_history'];history['records'].append(copy.deepcopy(history['records'][0]));history['record_count']=2
+        v=feedback();history=v['automatic_operation_matrix_history'];history['records'].append(copy.deepcopy(history['records'][0]));history['record_count']=2
         with patch.object(bridge,'_read_history',return_value=v):
             r=self.verify(bridge.prepare_review(include_history=True))
         self.assertEqual(r['status'],'HISTORICAL_CONTEXT_HOLD')
@@ -120,13 +121,13 @@ class LearningBridgeTests(unittest.TestCase):
     def test_reader_uses_existing_signature_and_fixed_root(self):
         # The P11 reader's runtime dependencies are not in the isolated subset.
         # Substitute only that boundary, not the detector or asset builder.
-        name='ucie_miner.experience_application';m=ModuleType(name);calls=[]
-        def reader(root, *, include_operation_matrices=False):
-            calls.append((root,include_operation_matrices));return feedback()
-        m.p11_feedback_preview=reader
+        name='ucie_miner.ucie_asyncio_p11_readonly_v01';m=ModuleType(name);calls=[]
+        def reader(root):
+            calls.append(root);return feedback()
+        m.read_automatic_matrix_feedback=reader
         with patch.dict(sys.modules,{name:m}):
             result=bridge._read_history()
-        self.assertEqual(calls,[(Path(bridge.__file__).absolute().parents[2],True)])
+        self.assertEqual(calls,[Path(bridge.__file__).absolute().parents[2]])
         self.assertEqual(result['status'],'P11_EXPERIENCE_REUSE_ADVISORY_NOT_ADOPTED')
 
     def test_invalid_flags_and_arbitrary_roots_rejected(self):

@@ -29,11 +29,12 @@ _COMPAT_TEST = "tests/test_ucie_asyncio_revision_compatibility_v01.py"
 _REVIEW_TEST = "tests/test_ucie_asyncio_revision_review_v01.py"
 _RETEST_TEST = "tests/test_ucie_asyncio_dependency_retest_v01.py"
 _LEARNING_TEST = "tests/test_ucie_asyncio_revision_learning_v01.py"
+_REAL_P11_TEST = "tests/test_ucie_asyncio_real_p11_reader_v01.py"
 _DEPENDENCY_TESTS = {
-    "static_asyncio_resource": (_BASE_TEST, _COMPAT_TEST, _REVIEW_TEST, _RETEST_TEST, _LEARNING_TEST),
-    "static_asyncio_resource_review_v03": (_REVIEW_TEST, _RETEST_TEST, _LEARNING_TEST),
-    "static_asyncio_resource_review_v04": (_COMPAT_TEST, _REVIEW_TEST, _RETEST_TEST, _LEARNING_TEST),
-    "ucie_asyncio_revision_fixtures_v01": (_REVIEW_TEST, _RETEST_TEST, _LEARNING_TEST),
+    "static_asyncio_resource": (_BASE_TEST, _COMPAT_TEST, _REVIEW_TEST, _RETEST_TEST, _LEARNING_TEST, _REAL_P11_TEST),
+    "static_asyncio_resource_review_v03": (_REVIEW_TEST, _RETEST_TEST, _LEARNING_TEST, _REAL_P11_TEST),
+    "static_asyncio_resource_review_v04": (_COMPAT_TEST, _REVIEW_TEST, _RETEST_TEST, _LEARNING_TEST, _REAL_P11_TEST),
+    "ucie_asyncio_revision_fixtures_v01": (_REVIEW_TEST, _RETEST_TEST, _LEARNING_TEST, _REAL_P11_TEST),
 }
 _RETEST_SCHEMA = "UCIE_ASYNCIO_DEPENDENCY_RETEST_PROPOSAL_V01"
 CASE_COUNTS = {

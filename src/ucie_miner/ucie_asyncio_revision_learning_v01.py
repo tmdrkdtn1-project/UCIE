@@ -12,6 +12,7 @@ import re
 import sqlite3
 
 from . import ucie_asyncio_revision_review_v01 as review
+from .ucie_asyncio_p11_readonly_v01 import SCOPE as HISTORY_SCOPE
 
 SCHEMA = "UCIE_ASYNCIO_LEARNING_LIBRARY_HANDOFF_V01"
 FAMILY = "PY_ASYNCIO_FACTORY_CLEANUP_INTERACTION"
@@ -42,11 +43,11 @@ def _sealed(record):
 def _read_history():
     # Reuse the installation-bound existing reader. No arbitrary root or
     # alternate DB path is accepted by this bridge. No detector trial here.
-    from .experience_application import p11_feedback_preview
+    from .ucie_asyncio_p11_readonly_v01 import read_automatic_matrix_feedback
     here = Path(__file__).absolute()
     _check(not any(p.is_symlink() or p.is_junction() for p in (here, *here.parents)),
            "HISTORY_ROOT_HOLD")
-    return p11_feedback_preview(here.parents[2], include_operation_matrices=True)
+    return read_automatic_matrix_feedback(here.parents[2])
 
 
 def _history_context(feedback):
@@ -59,6 +60,8 @@ def _history_context(feedback):
     _check(type(feedback) is dict, "P11_PROJECTION_HOLD")
     if feedback.get("status") == "P11_FEEDBACK_NOT_ENABLED":
         return {"status": "P11_NOT_ENABLED", "related_matrix": None}
+    _check(feedback.get("history_projection_scope") == HISTORY_SCOPE,
+           "P11_PROJECTION_SCOPE_HOLD")
     n = feedback.get("recorded_experiments")
     _check(feedback.get("status") == "P11_EXPERIENCE_REUSE_ADVISORY_NOT_ADOPTED"
            and type(n) is int and 0 <= n <= 2400
@@ -68,9 +71,11 @@ def _history_context(feedback):
            and feedback["receipt_hash_unmatched"] == 0
            and feedback.get("recommendations_available") is True,
            "P11_RECEIPT_LINKAGE_HOLD")
-    history = feedback.get("operation_matrix_history")
+    history = feedback.get("automatic_operation_matrix_history")
     _check(type(history) is dict and type(history.get("records")) is list
-           and 1 <= len(history["records"]) <= 6
+           and 0 <= len(history["records"]) <= 5
+           and history.get("initial_observation_included") is False
+           and history.get("full_history_validated") is False
            and type(history.get("record_count")) is int
            and history["record_count"] == len(history["records"])
            and history.get("auto_promoted") is False
@@ -192,6 +197,8 @@ def prepare_review(*, include_history=False, run_fixed_trial=False):
             status = "REVIEW_PLAN_ONLY_NO_TRIAL"
     payload = dict(schema=SCHEMA, status=status, dependency_review=plan,
                    history_context=context, draft_assets=bundle,
+                   history_projection_scope=HISTORY_SCOPE if history_called else "NOT_REQUESTED",
+                   full_historical_matrix_chain_validated=False,
                    existing_history_reader_called=history_called,
                    fixed_trial_called=trial_called,
                    historical_result_is_current_pass=False,

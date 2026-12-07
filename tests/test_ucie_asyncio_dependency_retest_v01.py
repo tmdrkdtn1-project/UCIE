@@ -49,7 +49,7 @@ class DependencyRetestTests(unittest.TestCase):
         self.alter('static_asyncio_resource_review_v04')
         r = self.plan()
         self.assertEqual(r['changed_dependencies'],['static_asyncio_resource_review_v04'])
-        self.assertEqual(r['proposed_test_files'],sorted((review._COMPAT_TEST,review._REVIEW_TEST,review._RETEST_TEST,review._LEARNING_TEST)))
+        self.assertEqual(r['proposed_test_files'],sorted((review._COMPAT_TEST,review._REVIEW_TEST,review._RETEST_TEST,review._LEARNING_TEST,review._REAL_P11_TEST)))
         self.assertEqual(r['status'],'DEPENDENCY_DRIFT_REVIEW_REQUIRED')
 
     def test_fixture_and_v03_changes_deduplicate_review(self):
@@ -57,19 +57,19 @@ class DependencyRetestTests(unittest.TestCase):
         self.alter('static_asyncio_resource_review_v03')
         r = self.plan()
         self.assertEqual(len(r['changed_dependencies']),2)
-        self.assertEqual(r['proposed_test_files'],sorted((review._REVIEW_TEST,review._RETEST_TEST,review._LEARNING_TEST)))
+        self.assertEqual(r['proposed_test_files'],sorted((review._REVIEW_TEST,review._RETEST_TEST,review._LEARNING_TEST,review._REAL_P11_TEST)))
 
     def test_baseline_change_includes_original_and_compatibility(self):
         self.alter('static_asyncio_resource')
         r = self.plan()
-        self.assertEqual(r['proposed_test_files'],sorted((review._BASE_TEST,review._COMPAT_TEST,review._REVIEW_TEST,review._RETEST_TEST,review._LEARNING_TEST)))
+        self.assertEqual(r['proposed_test_files'],sorted((review._BASE_TEST,review._COMPAT_TEST,review._REVIEW_TEST,review._RETEST_TEST,review._LEARNING_TEST,review._REAL_P11_TEST)))
 
     def test_missing_and_oversized_sources_hold(self):
         (self.root/'static_asyncio_resource.py').unlink()
         (self.root/'static_asyncio_resource_review_v03.py').write_bytes(b'x'*128001)
         r = self.plan()
         self.assertEqual(r['unavailable_dependencies'],['static_asyncio_resource','static_asyncio_resource_review_v03'])
-        self.assertEqual(r['proposed_test_files'],sorted((review._BASE_TEST,review._COMPAT_TEST,review._REVIEW_TEST,review._RETEST_TEST,review._LEARNING_TEST)))
+        self.assertEqual(r['proposed_test_files'],sorted((review._BASE_TEST,review._COMPAT_TEST,review._REVIEW_TEST,review._RETEST_TEST,review._LEARNING_TEST,review._REAL_P11_TEST)))
 
     def test_symlink_source_not_followed(self):
         p = self.root/'static_asyncio_resource_review_v04.py'
@@ -97,7 +97,7 @@ class DependencyRetestTests(unittest.TestCase):
 class BundleRetestCoverageTests(unittest.TestCase):
     def test_bundle_includes_all_existing_relevant_test_paths(self):
         b=review.build_review_bundle()
-        self.assertEqual(b['revision']['proposed_affected_only_tests'],sorted((review._BASE_TEST,review._COMPAT_TEST,review._REVIEW_TEST,review._RETEST_TEST,review._LEARNING_TEST)))
+        self.assertEqual(b['revision']['proposed_affected_only_tests'],sorted((review._BASE_TEST,review._COMPAT_TEST,review._REVIEW_TEST,review._RETEST_TEST,review._LEARNING_TEST,review._REAL_P11_TEST)))
         self.assertEqual(b['receipt']['totals'],dict(baseline_count=51,v03_count=69,candidate_count=87))
         self.assertEqual(b['receipt']['regressions'],0)
         self.assertIs(b['production_adopted'],False)
