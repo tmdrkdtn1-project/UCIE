@@ -9,3 +9,12 @@
 /src/ucie_miner/ucie_asyncio_p11_readonly_v01.py text eol=lf
 /src/ucie_miner/ucie_asyncio_revision_learning_v01.py text eol=lf
 /src/ucie_miner/ucie_asyncio_revision_experience_v01.py text eol=lf
+
+# Preserve exact bytes for the MCP candidate runner binding.
+/scripts/ucie_revision_acceptance_runner_v01.py text eol=lf
+/scripts/ucie_revision_mcp_candidate_v01.py text eol=lf
+/tests/test_ucie_revision_mcp_candidate_v01.py text eol=lf
+
+# Preserve exact bytes for the durable claim candidate.
+/scripts/ucie_revision_claim_candidate_v01.py text eol=lf
+/tests/test_ucie_revision_claim_candidate_v01.py text eol=lf
