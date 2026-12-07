@@ -6,3 +6,6 @@
 /src/ucie_miner/ucie_asyncio_revision_review_v01.py text eol=lf
 /tests/test_ucie_asyncio_revision_review_v01.py text eol=lf
 /tests/test_ucie_asyncio_revision_compatibility_v01.py text eol=lf
+/src/ucie_miner/ucie_asyncio_p11_readonly_v01.py text eol=lf
+/src/ucie_miner/ucie_asyncio_revision_learning_v01.py text eol=lf
+/src/ucie_miner/ucie_asyncio_revision_experience_v01.py text eol=lf
