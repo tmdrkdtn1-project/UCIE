@@ -23,6 +23,20 @@ PINNED_MODULES = {
     "ucie_asyncio_revision_fixtures_v01": "4f0109118d0d24604def25dc44e38316369595cdf5ae8279ac368f18b88f9cb3",
 }
 RULE = "PY_ASYNCIO_PROTOCOL_FACTORY_PRETRANSPORT_LEAK"
+# Existing first-party tests only; not a user-configurable execution graph.
+_BASE_TEST = "tests/test_ucie_static_asyncio_resource.py"
+_COMPAT_TEST = "tests/test_ucie_asyncio_revision_compatibility_v01.py"
+_REVIEW_TEST = "tests/test_ucie_asyncio_revision_review_v01.py"
+_RETEST_TEST = "tests/test_ucie_asyncio_dependency_retest_v01.py"
+_LEARNING_TEST = "tests/test_ucie_asyncio_revision_learning_v01.py"
+_REAL_P11_TEST = "tests/test_ucie_asyncio_real_p11_reader_v01.py"
+_DEPENDENCY_TESTS = {
+    "static_asyncio_resource": (_BASE_TEST, _COMPAT_TEST, _REVIEW_TEST, _RETEST_TEST, _LEARNING_TEST, _REAL_P11_TEST),
+    "static_asyncio_resource_review_v03": (_REVIEW_TEST, _RETEST_TEST, _LEARNING_TEST, _REAL_P11_TEST),
+    "static_asyncio_resource_review_v04": (_COMPAT_TEST, _REVIEW_TEST, _RETEST_TEST, _LEARNING_TEST, _REAL_P11_TEST),
+    "ucie_asyncio_revision_fixtures_v01": (_REVIEW_TEST, _RETEST_TEST, _LEARNING_TEST, _REAL_P11_TEST),
+}
+_RETEST_SCHEMA = "UCIE_ASYNCIO_DEPENDENCY_RETEST_PROPOSAL_V01"
 CASE_COUNTS = {
     "asyncio_original_matrix": 12,
     "asyncio_ordered_handler_heldout": 21,
@@ -44,6 +58,54 @@ def digest(value):
 def _require(condition, message):
     if not condition:
         raise RevisionReviewError(message)
+
+
+def preview_dependency_retest():
+    """Inspect only the fixed dependency bytes, without importing detectors.
+
+    This is a bounded source-drift proposal, not a runtime, test-file, upstream,
+    or whole-product validation. Matching bytes do not validate old receipts
+    for a new environment. Unavailable dependencies require review as well.
+    No caller path, approval, receipt, or executable is accepted.
+    """
+    _require(set(PINNED_MODULES) == set(_DEPENDENCY_TESTS),
+             "DEPENDENCY_MAP_HOLD")
+    root = Path(__file__).absolute().parent
+    changed, unavailable, matching = [], [], []
+    for name, pin in sorted(PINNED_MODULES.items()):
+        path = root / (name + ".py")
+        try:
+            if (any(p.is_symlink() or p.is_junction()
+                    for p in (path, *path.parents)) or not path.is_file()):
+                unavailable.append(name)
+                continue
+            with path.open("rb") as stream:
+                raw = stream.read(128001)
+            if not 1 <= len(raw) <= 128000:
+                unavailable.append(name)
+            elif sha256(raw).hexdigest() != pin:
+                changed.append(name)
+            else:
+                matching.append(name)
+        except OSError:
+            unavailable.append(name)
+    affected = sorted({test for name in changed + unavailable
+                       for test in _DEPENDENCY_TESTS[name]})
+    payload = dict(schema=_RETEST_SCHEMA,
+        status=("DEPENDENCY_DRIFT_REVIEW_REQUIRED" if affected else
+                "NO_LINKED_DEPENDENCY_BYTE_CHANGE"),
+        baseline_source_pins=dict(PINNED_MODULES),
+        changed_dependencies=changed, unavailable_dependencies=unavailable,
+        matching_dependencies=matching, proposed_test_files=affected,
+        bounded_dependency_byte_review_only=True,
+        runtime_applicability_assessed=False, test_file_identity_assessed=False,
+        historical_result_is_current_pass=False, global_coverage_verified=False,
+        tests_executed=0, network_requests=0, operating_database_writes=0,
+        automatic_scheduling=False, auto_promoted=False,
+        production_adopted=False, owner_approval_required=True,
+        independent_qa_verified=False, release_authorized=False,
+        rights_approved=False, export_allowed=False)
+    return {**payload, "content_sha256": digest(payload)}
 
 
 def _modules():
@@ -164,8 +226,8 @@ def build_review_bundle():
                      rights_approved=False, independent_qa_verified=False, export_allowed=False),
         revision=dict(prior_receipt_sha256=PRIOR_RECEIPT_SHA,
                       historical_receipt_valid_for_new_candidate=False,
-                      proposed_affected_only_tests=["tests/test_ucie_static_asyncio_resource.py",
-                                                   "tests/test_ucie_asyncio_revision_review_v01.py"],
+                      proposed_affected_only_tests=sorted(
+                          {test for tests in _DEPENDENCY_TESTS.values() for test in tests}),
                       operating_history_mutated=False, retest_scheduled=False,
                       current_windows_validation=False, owner_approval_required=True),
         production_adopted=False, rights_approved=False, independent_qa_verified=False,
