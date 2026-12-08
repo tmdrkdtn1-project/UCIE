@@ -138,7 +138,8 @@ class UnifiedCodeReviewV1Tests(unittest.TestCase):
                     timeout=30, cwd=ROOT, check=False)
                 self.assertEqual(raw.returncode, 0,
                                  raw.stderr[-650:].decode("utf-8", "replace"))
-                receipt = json.loads(raw.stdout.decode("utf-8-sig"))
+                self.assertEqual(raw.stderr, b"")
+                receipt = json.loads(raw.stdout.decode("utf-8-sig", errors="strict"))
                 self.assertEqual(receipt["source_sha256"], expected_sha)
                 self.assertEqual(len(receipt["findings"]), 1)
                 self.assertEqual(receipt["findings"][0]["line"], 2)
@@ -164,7 +165,8 @@ class UnifiedCodeReviewV1Tests(unittest.TestCase):
                                    timeout=35, cwd=ROOT, env=env, check=False)
         self.assertEqual(completed.returncode, 0,
                          completed.stderr[-650:].decode("utf-8", "replace"))
-        report = json.loads(completed.stdout.decode("utf-8-sig"))
+        self.assertEqual(completed.stderr, b"")
+        report = json.loads(completed.stdout.decode("utf-8-sig", errors="strict"))
         self.assertEqual(report["source_sha256"], expected_sha)
         self.assertEqual(report["findings"][0]["line"], 2)
         self.assertEqual(report["findings"][0]["rule_id"],
