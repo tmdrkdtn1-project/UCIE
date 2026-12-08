@@ -123,3 +123,14 @@ $env:PYTHONPATH = 'D:\UCIE\src'
 - **상세 감사 문서:** [공식 잠금 설치 의존성·라이선스·보안 관문](../UCIE_SKILLBOOK003_DEPENDENCY_LICENSE_SECURITY_METADATA_20261109.md)
 - **공식 SDK 보안 권고는 공개 목록으로 별도 검토**했으나, 30개 패키지 전체의 취약점 전수 검사는 실행하지 않았습니다. `v2.3.0`에 알려진 결함이 없다고 인증할 수 없습니다.
 - **법적·보안·고객용 결정:** `LICENSE_REDISTRIBUTION=NOT_APPROVED`, `DEPENDENCY_SECURITY=NOT_VERIFIED`, `human_approved=false`, `export_allowed=false`, `published=false`, `customer_release_authorized=false`. 보안·권리 검토 완료로 간주하지 않으며 자동 승격하지 않습니다.
+
+
+## 2026-12-08 — 입력 검증과 실행 실패의 경계 확장 (신규 검토 후보)
+
+- 공개 근거: [이슈 #3974](https://github.com/modelcontextprotocol/python-sdk/issues/3974), 2026-12-04 등록, OPEN; [PR #3989](https://github.com/modelcontextprotocol/python-sdk/pull/3989), 2026-12-07 등록, OPEN/미병합. 승인된 공개 SDK 저장소의 이슈·소스 메타데이터 관측이며 신규 수정의 검증 또는 승인은 아니다.
+- 관측 기준 커밋: `77001c96f9507be0f4d009b83210a384a5e08bda`. 원본 Git blob: prompts/base.py `32372a527a6e9b7d352b5371d524288342fd99b2`, jsonrpc_dispatcher.py `223373da0f69df50c94a15fd970b04ad3e433192`, LICENSE `3d48435454b105021b4f777c11b6b07d8d2ffea3` (MIT 표기 관측, 권리 승인 아님). 해당 소스에서 호출 인수 검증과 함수 실행 예외의 포괄적 변환 경계를 확인했다. 외부 코드를 실행·재배포하지 않았다.
+- 공식 2025-11-25 명세는 프롬프트 인수 사전 검증을 권고한다. 잘못된 자료형과 초과 인수에 대한 구체적인 정책은 구현별로 검토해야 한다. 최초 수정 포함 정식 릴리스는 여전히 NOT_VERIFIED (확인한 공식 최근 릴리스 v2.3.0, 2026-10-02).
+- UCIE 자체 원리: 선언된 인수의 키/자료형을 호출 전에 검증하고, 검증 후 함수 본문에서 같은 예외 클래스가 발생해도 입력 오류로 일괄 변환하지 않는다. 예외 클래스만으로 원인 단계까지 확정할 수 없다.
+- 기존 레시피 `assess_transcript(value, argument_review=True)`, `assess_raw_transcript(raw, argument_review=True)`는 별도 명시적 검토 프로필에서만 UCIE 고정 자료형/초과 인수/정상/함수 본문 검증 실패 사례를 판정한다. 이 고정 프롬프트는 초과 키 거부를 명시한 자체 계약이다. 모든 MCP 프롬프트가 초과 키를 거부해야 한다는 주장이 아니다.
+- 두 프로토콜 x 네 고정 사례 x 정상/반례 = 16개 자체 조합의 격리 비교: 기존 검사기는 16개 모두 미지원, 후보는 기대 결과 8개(정상 계약 6, 통제 2) 및 위반 8개를 구분. 기존 16개 비교 조건의 decoded/raw/session 출력과 기존 demo 결과는 일치. 별도 UCIE 자체 Python 예외 단계 모델은 2/4 -> 4/4이며 SDK 시험이 아니다.
+- 새 영수증에는 OPEN 이슈와 관측 커밋, 원본 Git blob, 미병합 PR, upstream_merge_sha=null 및 upstream_fix_verified=false를 표시한다. 이전 #3696 역사적 네 사례, 세션, CLI 및 Capsule 계약을 변경하지 않는다. 실제 SDK 신규 회귀, 사용자 환경 검증, 독립 QA, 보안·권리·고객 제공은 미승인/미검증. 기존 영수증을 갱신하거나 자동 승격하지 않는다.
