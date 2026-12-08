@@ -132,22 +132,32 @@ REVIEW_STATUS = "EDITORIAL_REVIEW_ONLY_NOT_A_RELEASE"
 REVIEW_LIMIT = 4
 
 
+DEFAULT_REVIEW_TOPIC = "BOUNDED_METADATA_COMPARISON_REVIEW"
+STRUCTURED_RECEIPT_TOPIC = "STRUCTURED_PROCESS_RECEIPT_REVIEW"
+STRUCTURED_RECEIPT_SEARCH_TERMS = (
+    "subprocess stdout stderr utf-8 cp949 "
+    "프로세스 출력 인코딩 오류 표준출력 표준오류 바이너리"
+)
+
+
 def _editorial_drafts(editorial_records=None) -> list[dict]:
-    """Only UCIE-first-party curated pilot or explicitly supplied bounded drafts.
+    """Only UCIE-first-party curated pilots or explicit bounded drafts.
 
     No GET/body parameters are accepted as draft source; data is passed only
     via a caller-supplied in-memory interface, recompiled through W01/W02.
     """
-    if editorial_records is None:
-        drafts = [editorial.compose_curated_two_book_pilot()]
-    else:
-        if (type(editorial_records) is not tuple
-                or not 1 <= len(editorial_records) <= REVIEW_LIMIT):
-            raise FederationError("bounded in-memory review set required")
-        try:
+    try:
+        if editorial_records is None:
+            from .skillbook_structured_receipt_review_v01 import build_editorial_record
+            drafts = [editorial.compose_curated_two_book_pilot(),
+                      editorial.compile_review_draft(build_editorial_record())]
+        else:
+            if (type(editorial_records) is not tuple
+                    or not 1 <= len(editorial_records) <= REVIEW_LIMIT):
+                raise FederationError("bounded in-memory review set required")
             drafts = [editorial.compile_review_draft(r) for r in editorial_records]
-        except editorial.EditorialDraftError as exc:
-            raise FederationError("unverified editorial record") from exc
+    except editorial.EditorialDraftError as exc:
+        raise FederationError("unverified editorial record") from exc
     identifiers = [d["draft_sha256"] for d in drafts]
     if len(set(identifiers)) != len(drafts):
         raise FederationError("duplicate editorial candidate")
@@ -158,6 +168,28 @@ def _editorial_drafts(editorial_records=None) -> list[dict]:
            for d in drafts):
         raise FederationError("editorial approval state drift")
     return sorted(drafts, key=lambda d: d["draft_sha256"])
+
+
+def _choose_editorial_draft(drafts, candidate_id, *, default_catalog):
+    if candidate_id is None and default_catalog:
+        # Keep the legacy no-id review URL on its original pilot. Never
+        # silently select the first SHA-sorted item after adding a new draft.
+        selected = [d for d in drafts if d["topic"] == DEFAULT_REVIEW_TOPIC]
+    elif candidate_id is None:
+        selected = drafts
+    else:
+        selected = [d for d in drafts if d["draft_sha256"] == candidate_id]
+    if len(selected) != 1:
+        raise FederationError("unknown editorial revision")
+    return selected[0]
+
+
+def _editorial_search_text(draft: dict, summary: dict) -> str:
+    fields = [summary["topic"], *summary["source_ids"],
+              *[c["text"] for c in draft["chapters"]]]
+    if summary["topic"] == STRUCTURED_RECEIPT_TOPIC:
+        fields.append(STRUCTURED_RECEIPT_SEARCH_TERMS)
+    return " ".join(fields).casefold()
 
 
 def _review_domains(draft: dict) -> list[str]:
@@ -311,13 +343,8 @@ def inspect_review_candidate(candidate_id: str | None = None, *,
                  or HEX64.fullmatch(candidate_id) is None)):
         raise FederationError("bad editorial detail selector")
     drafts = _editorial_drafts(editorial_records)
-    if candidate_id is None and len(drafts) == 1:
-        chosen = drafts[0]
-    else:
-        selected = [d for d in drafts if d["draft_sha256"] == candidate_id]
-        if len(selected) != 1:
-            raise FederationError("unknown editorial revision")
-        chosen = selected[0]
+    chosen = _choose_editorial_draft(
+        drafts, candidate_id, default_catalog=editorial_records is None)
     try:
         handoff = editorial.build_review_handoff(chosen["authoring_input"])
     except editorial.EditorialDraftError as exc:
@@ -579,10 +606,7 @@ def search_federated(root: Path, *, filters: dict, public_reader=None,
         for draft in _editorial_drafts(editorial_records):
             item = _review_summary(
                 draft, editorial_observations, pinned_review_history)
-            searchable = " ".join([
-                item["topic"], *item["source_ids"],
-                *[c["text"] for c in draft["chapters"]],
-            ]).casefold()
+            searchable = _editorial_search_text(draft, item)
             if ((not q or q.casefold() in searchable)
                     and (not domain or domain in item["domains"])):
                 pending.append(item)
