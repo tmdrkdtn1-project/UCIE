@@ -301,11 +301,20 @@ def inspect_review_journal(data: bytes) -> dict:
             "schema": JOURNAL_SCHEMA, "events": [],
             "last_hash": "0" * 64, "total_events": 0,
         }
-    if not data.endswith(b"\n") or len(data.splitlines()) > MAX_EVENTS:
+    if not data.endswith(b"\n"):
+        raise SourceReviewError("uncommitted or oversized journal")
+    # Binary splitlines treats CRLF as one line ending; counting LF alone
+    # misses standalone CR, while adding CR and LF double-counts CRLF.
+    lf = data.count(b"\n")
+    if lf > MAX_EVENTS or (b"\r" in data and
+            lf + data.count(b"\r") - data.count(b"\r\n") > MAX_EVENTS):
+        raise SourceReviewError("uncommitted or oversized journal")
+    lines = data.splitlines()
+    if len(lines) > MAX_EVENTS:
         raise SourceReviewError("uncommitted or oversized journal")
     previous = "0" * 64
     events, ids = [], set()
-    for line in data.splitlines():
+    for line in lines:
         if not line or len(line) > 4096:
             raise SourceReviewError("invalid journal entry size")
         try:

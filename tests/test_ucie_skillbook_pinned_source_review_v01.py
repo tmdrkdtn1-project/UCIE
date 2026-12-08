@@ -207,6 +207,38 @@ class PinnedSourceReviewTests(unittest.TestCase):
                     review.inspect_review_journal(tampered)
         self.assertEqual(review.inspect_review_journal(saved)["total_events"], 1)
 
+    def test_journal_line_bound_preserves_lf_crlf_and_cr_semantics(self):
+        verified = review.verify_pinned_raw_bytes(self.source_id, self.raw)
+        saved = b""
+        for i in range(3):
+            event = review.propose_source_review(
+                verified, note=f"Distinct synthetic journal boundary fixture {i}.")
+            saved, _ = review.extend_review_journal(saved, event)
+        rows = saved.splitlines()
+        first_two = review.inspect_review_journal(b"\n".join(rows[:2]) + b"\n")
+        with patch.object(review, "MAX_EVENTS", 2):
+            for sep in (b"\n", b"\r\n", b"\r"):
+                with self.subTest(separator=repr(sep)):
+                    pair = sep.join(rows[:2]) + b"\n"
+                    self.assertEqual(review.inspect_review_journal(pair), first_two)
+                    with self.assertRaisesRegex(review.SourceReviewError,
+                                                "uncommitted or oversized journal"):
+                        review.inspect_review_journal(sep.join(rows) + b"\n")
+            self.assertEqual(review.inspect_review_journal(
+                rows[0] + b"\r\n" + rows[1] + b"\n"), first_two)
+
+    def test_journal_line_flood_rejected_before_json_decode(self):
+        limit = review.MAX_JOURNAL_BYTES
+        samples = (b"\n" * limit, b"\r" * (limit - 1) + b"\n",
+                   b"\r\n" * (limit // 2))
+        with patch.object(review.json, "loads",
+                          side_effect=AssertionError("oversized journal reached decoding")):
+            for data in samples:
+                with self.subTest(size=len(data), prefix=data[:2]):
+                    with self.assertRaisesRegex(review.SourceReviewError,
+                                                "uncommitted or oversized journal"):
+                        review.inspect_review_journal(data)
+
     def test_event_forged_release_and_approval_flags_blocked(self):
         source = review.verify_pinned_raw_bytes(self.source_id, self.raw)
         event = review.propose_source_review(source)
