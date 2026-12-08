@@ -24,6 +24,7 @@ from .p9_pinned_public_review import lookup_pinned_review
 from .library_search import search_existing_public_library, LibrarySearchError
 from .public_discovery import DiscoveryError
 from .source_registry import get_source, SourceRegistryError
+from .structured_process_receipt_v01 import decode_machine_receipt
 
 SCHEMA = "UCIE_V1_MANUAL_CODE_REVIEW_V1"
 MAX_BYTES = 16384
@@ -61,24 +62,17 @@ def _scan_powershell(root: Path, source: str, expected_sha: str) -> list[dict]:
             [shell, "-NoProfile", "-NonInteractive", "-File", str(wrapper)],
             # Binary stdin preserves exact LF/CRLF bytes on Windows; text
             # mode would silently rewrite newlines and break SHA validation.
-            input=source.encode("utf-8"), capture_output=True,
+            input=source.encode("utf-8"), capture_output=True, text=False,
             cwd=root, timeout=25, check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise CodeReviewError("UCIE_POWERSHELL_SCANNER_FAILED") from exc
-    if proc.returncode != 0 or len(proc.stdout) > 196608:
+    if proc.returncode != 0:
         raise CodeReviewError("UCIE_POWERSHELL_SCANNER_FAILED")
     try:
-        # Reject duplicate JSON keys and opaque PowerShell stdout banners.
-        def unique_object(pairs):
-            out = {}
-            for name, value in pairs:
-                if name in out:
-                    raise CodeReviewError("UCIE_POWERSHELL_RECEIPT_DUPLICATED")
-                out[name] = value
-            return out
-        receipt = json.loads(proc.stdout.decode("utf-8-sig", errors="strict"),
-                             object_pairs_hook=unique_object)
+        # Machine-only wrapper: any diagnostic stream invalidates its receipt.
+        # Keep the independent schema and exact source-SHA checks below.
+        receipt = decode_machine_receipt(proc.returncode, proc.stdout, proc.stderr)
         if (_check_receipt(receipt) != "powershell"
                 or receipt["source_sha256"] != expected_sha):
             raise CodeReviewError("UCIE_POWERSHELL_RECEIPT_INVALID")

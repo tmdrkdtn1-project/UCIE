@@ -32,7 +32,13 @@ try {
     . (Join-Path $PSScriptRoot 'ucie_powershell_static_candidates.ps1')
     $result = Find-UCIEPowerShellCandidate -SourceText $source
     if ($null -eq $result) { throw 'UCIE_RECEIPT_MISSING' }
-    [Console]::Out.WriteLine((ConvertTo-Json -InputObject $result -Depth 6 -Compress))
+    # Write the machine JSON as explicit UTF-8 bytes, independent of the
+    # Windows console code page. Never mix diagnostics into this stream.
+    $json = ConvertTo-Json -InputObject $result -Depth 6 -Compress
+    [byte[]]$outBytes = ([System.Text.UTF8Encoding]::new($false, $true)).GetBytes([string]$json)
+    $outStream = [Console]::OpenStandardOutput()
+    $outStream.Write($outBytes, 0, $outBytes.Length)
+    $outStream.Flush()
 } catch {
     [Console]::Error.WriteLine('UCIE_POWERSHELL_AST_SCAN_REJECTED')
     exit 2
