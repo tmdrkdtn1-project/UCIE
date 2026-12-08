@@ -65,7 +65,10 @@ def _core(state: dict) -> dict:
 def build_knowledge_index() -> dict:
     """Create deduplicated concepts, not one skill per source occurrence."""
     require_local_work("VIRTUAL_LIBRARY")
-    baseline = _baseline()
+    return _build_knowledge_index(_baseline())
+
+
+def _build_knowledge_index(baseline: dict) -> dict:
     review = baseline["review"]
     concepts = {}
     for trial in review["heldout_trials"]:
@@ -109,24 +112,54 @@ def build_knowledge_index() -> dict:
     return {**base, "content_sha256": _digest(base)}
 
 
+def _same_value(actual: object, expected: object) -> bool:
+    """Canonical JSON-shaped values must match in type as well as value."""
+    if type(actual) is not type(expected):
+        return False
+    if type(expected) is dict:
+        return (all(type(k) is str for k in actual)
+                and actual.keys() == expected.keys()
+                and all(_same_value(actual[k], v) for k, v in expected.items()))
+    if type(expected) is list:
+        return (len(actual) == len(expected)
+                and all(_same_value(a, b) for a, b in zip(actual, expected)))
+    return actual == expected
+
+
+def _counterexample_matches(baseline: dict, source: str, claim: str) -> bool:
+    # The three parent pins describe lineage, not three independent trials.
+    # Here only the held-out MCP fixture is an observed counterexample.
+    review = baseline["review"]
+    return (source == review["third_technology"]["approved_source_id"]
+            and any(row["claim_code"] == claim
+                    and row["observed_first_party_review_result"] is False
+                    for row in review["heldout_trials"]))
+
+
 def validate_knowledge_index(index: dict) -> dict:
     """Check exact fixed source and every event, including hash chain."""
-    baseline = build_knowledge_index()
-    if type(index) is not dict or set(index) != set(baseline):
+    require_local_work("VIRTUAL_LIBRARY")
+    return _validate_knowledge_index(index, _baseline())
+
+
+def _validate_knowledge_index(index: dict, evidence: dict) -> dict:
+    baseline = _build_knowledge_index(evidence)
+    if (type(index) is not dict or any(type(k) is not str for k in index)
+            or set(index) != set(baseline)):
         raise EvolutionError("unknown evolution index schema")
     immutable = (set(baseline) - {
         "events", "event_count", "latest_event_hash", "content_sha256"
     })
-    if any(index[k] != baseline[k] for k in immutable):
+    if any(not _same_value(index[k], baseline[k]) for k in immutable):
         raise EvolutionError("baseline or authorization drift")
     events = index["events"]
     if type(events) is not list or len(events) > MAX_EVENTS:
         raise EvolutionError("unbounded evolution events")
     previous = None
     seen = set()
-    pins = _baseline()["source_pins"]
+    pins = evidence["source_pins"]
     for number, event in enumerate(events, 1):
-        if type(event) is not dict or set(event) != {
+        if type(event) is not dict or any(type(k) is not str for k in event) or set(event) != {
             "sequence", "previous_event_hash", "source_id", "observed_pin",
             "claim_code", "decision", "reason_code", "affected_concepts",
             "retest_proposed", "historical_evidence_preserved",
@@ -143,10 +176,11 @@ def validate_knowledge_index(index: dict) -> dict:
                 or type(event["decision"]) is not str
                 or type(event["affected_concepts"]) is not list
                 or any(type(x) is not str for x in event["affected_concepts"])
-                or type(event["retest_proposed"]) is not bool):
+                or type(event["retest_proposed"]) is not bool
+                or type(event["event_hash"]) is not str):
             raise EvolutionError("malformed event field type")
         if (type(event["sequence"]) is not int or event["sequence"] != number
-                or event["previous_event_hash"] != previous
+                or not _same_value(event["previous_event_hash"], previous)
                 or claim not in ALLOWED_CLAIMS or source not in SOURCE_IDS
                 or event["observed_pin"] != pins[source]
                 or event["decision"] not in DECISIONS
@@ -162,9 +196,9 @@ def validate_knowledge_index(index: dict) -> dict:
             "SOURCE_REVALIDATION_NEEDED": "RETEST_PROPOSED",
             "UNCHANGED_PIN": "NO_CHANGE",
         }[reason]
-        rejected = claim != "BOUNDED_INPUT_AND_EXPLICIT_SCOPE"
         if (event["decision"] != expected_decision
-                or (reason == "FIRST_PARTY_COUNTEREXAMPLE" and not rejected)
+                or (reason == "FIRST_PARTY_COUNTEREXAMPLE"
+                    and not _counterexample_matches(evidence, source, claim))
                 or event["affected_concepts"] != (
                     [claim] if reason != "UNCHANGED_PIN" else [])
                 or event["retest_proposed"] is not (
@@ -180,8 +214,9 @@ def validate_knowledge_index(index: dict) -> dict:
         }):
             raise EvolutionError("event hash mismatch")
         previous = event["event_hash"]
-    if (index["event_count"] != len(events)
-            or index["latest_event_hash"] != previous
+    if (type(index["event_count"]) is not int or index["event_count"] != len(events)
+            or not _same_value(index["latest_event_hash"], previous)
+            or type(index["content_sha256"]) is not str
             or index["content_sha256"] != _digest(_core(index))):
         raise EvolutionError("altered event lineage")
     return deepcopy(index)
@@ -191,17 +226,19 @@ def record_review_observation(index: dict, *, source_id: str,
                               claim_code: str, reason_code: str,
                               observed_pin: str) -> dict:
     """Append only a bounded, already-pinned UCIE review observation."""
-    state = validate_knowledge_index(index)
+    require_local_work("VIRTUAL_LIBRARY")
+    evidence = _baseline()
+    state = _validate_knowledge_index(index, evidence)
     if (type(source_id) is not str or type(claim_code) is not str
             or type(reason_code) is not str or type(observed_pin) is not str
             or source_id not in SOURCE_IDS or claim_code not in ALLOWED_CLAIMS
             or reason_code not in ("FIRST_PARTY_COUNTEREXAMPLE",
                                    "SOURCE_REVALIDATION_NEEDED", "UNCHANGED_PIN")
-            or observed_pin != _baseline()["source_pins"][source_id]):
+            or observed_pin != evidence["source_pins"][source_id]):
         raise EvolutionError("unverified or unapproved observation")
-    if reason_code == "FIRST_PARTY_COUNTEREXAMPLE" and (
-            claim_code == "BOUNDED_INPUT_AND_EXPLICIT_SCOPE"):
-        raise EvolutionError("not a counterexample")
+    if (reason_code == "FIRST_PARTY_COUNTEREXAMPLE"
+            and not _counterexample_matches(evidence, source_id, claim_code)):
+        raise EvolutionError("counterexample source or claim mismatch")
     if any((e["source_id"], e["claim_code"], e["reason_code"]) ==
            (source_id, claim_code, reason_code) for e in state["events"]):
         return state
@@ -231,7 +268,7 @@ def record_review_observation(index: dict, *, source_id: str,
     state["event_count"] = len(state["events"])
     state["latest_event_hash"] = state["events"][-1]["event_hash"]
     state["content_sha256"] = _digest(_core(state))
-    return validate_knowledge_index(state)
+    return _validate_knowledge_index(state, evidence)
 
 
 def build_fixed_evolution_demo() -> dict:
