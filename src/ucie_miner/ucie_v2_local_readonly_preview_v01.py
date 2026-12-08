@@ -154,7 +154,6 @@ def render_evidence_details(case_id: str) -> str:
     All values are produced by the pinned UCIE case assembly, never supplied
     by a browser field, customer source, URL parameter, or untrusted text.
     """
-    from .ucie_v2_capsule_v01 import build_from_existing_ucie
     from .local_b2_connected_workbench_v01 import evaluate_case
     if type(case_id) is not str or case_id not in EXAMPLES:
         raise PreviewError("unsupported evidence case")
@@ -180,9 +179,20 @@ def render_evidence_details(case_id: str) -> str:
             ' 실제 사용자 PC나 제품 버전은 시험하지 않았습니다.</p>'
             '</details>'
         )
+    return _render_mcp_evidence_details(build_fixed_demo("mcp-prompts"))
+
+
+def _render_mcp_evidence_details(preview: dict) -> str:
+    """Reuse the freshly built fixed MCP journey, not a second experiment."""
+    from .ucie_v2_capsule_v01 import build_from_existing_ucie
     capsule = build_from_existing_ucie()
-    preview = build_fixed_demo("mcp-prompts")
-    if (capsule.case_id != case_id
+    e = lambda value: escape(str(value), quote=True)
+    if (type(preview) is not dict or preview.get("case_id") != "mcp-prompts"
+            or capsule.case_id != preview["case_id"]
+            or preview.get("customer_distribution_authorized") is not False
+            or preview.get("actual_customer_sdk_tested_now") is not False
+            or preview.get("rendered_html_sha256") != sha256(
+                preview["preview_html"].encode("utf-8")).hexdigest()
             or preview["flow_kind"] !=
               "HISTORIC_FIRST_PARTY_MCP_CAPSULE_RELATED_LIBRARY_REVIEW"
             or capsule.independent_qa != "NOT_VERIFIED"
@@ -706,6 +716,7 @@ def render_beginner_start_page() -> str:
         '<p>맞는 안내가 없다면 원인을 추측하지 마세요. 개인 코드나 로그는 보내지 마세요.</p>'
         + home + '</section>'
     ]
+    proofs = {}
     for case in EXAMPLE_IDS:
         demo = build_fixed_demo(case)
         rendered = demo["preview_html"]
@@ -714,10 +725,17 @@ def render_beginner_start_page() -> str:
                 or demo["actual_customer_sdk_tested_now"] is not False
                 or demo["rendered_html_sha256"] != sha256(rendered.encode("utf-8")).hexdigest()):
             raise PreviewError("beginner case evidence drift")
+        proofs[case] = (_render_mcp_evidence_details(demo) if case == "mcp-prompts"
+                        else render_evidence_details(case))
         sections.append(
-            '<section class="journey-panel" id="case-' + e(case) + '">'
+            '<section class="journey-panel" id="case-' + e(case) + '"'
+            ' data-case-evidence-sha256="' + e(demo["case_evidence_sha256"]) + '">'
             '<h2>' + e(BEGINNER_CASE_LABELS[case]) + '</h2>'
             + _as_nested_case_fragment(rendered)
+            + '<details class="case-evidence"><summary>이 문제의 시험과 근거 보기</summary>'
+            + proofs[case] + '</details>'
+            + '<p><a class="back" href="#try">다른 고정 예제 비교하기</a></p>'
+            '<p><a class="back" href="#learn">관련 기술 원리 배우기</a></p>'
             + '<p><a class="back" href="#solve">다른 문제 선택하기</a></p>'
             + home + '</section>')
     # Compare genuine fixed issue/control outputs, not a pretend "run" button.
@@ -731,7 +749,8 @@ def render_beginner_start_page() -> str:
                             '<a href="#case-mcp-prompts">확인 범위 보기</a></article>')
         else:
             examples.append('<article><h3>' + e(BEGINNER_CASE_LABELS[case]) + '</h3>'
-                            + render_evidence_details(case) + '</article>')
+                            + proofs[case] + '<p><a href="#case-' + e(case) + '">'
+                            '이 문제의 확인 순서 보기</a></p></article>')
     sections.append('<section class="journey-panel" id="try" aria-labelledby="try-title">'
                     '<h2 id="try-title">문제 예제와 정상 예제를 비교해 보세요</h2>'
                     '<p>고정된 예제의 계산 결과를 보여드립니다. 내 PC에서 코드를 실행하는 기능은 아닙니다.</p>'
@@ -749,8 +768,13 @@ def render_beginner_start_page() -> str:
         ("UCIE-B4-EXECUTION-BOUNDARY-MCP-SESSION", "요청과 답변이 맞는지 확인하기",
          "도구의 답변이 내가 보낸 요청에 대한 것인지, 성공인지 오류인지 확인해요."),
     )
+    # Related principles are not claims that the example and engine share
+    # an identical failure, source proof, or a verified customer fix.
+    related_cases = (("python-env", "powershell-command"),
+                     ("git-repository",), ("mcp-prompts",))
     lessons = []
-    for row, (identity, title, description) in zip(snapshot["assets"], learning):
+    for row, (identity, title, description), cases in zip(
+            snapshot["assets"], learning, related_cases):
         if (row["asset_id"] != identity or row["customer_release_authorized"] is not False
                 or row["machine_engine"]["export_allowed"] is not False):
             raise PreviewError("beginner library identity or authority drift")
@@ -759,7 +783,12 @@ def render_beginner_start_page() -> str:
                        '<details><summary>기술 설명과 확인 범위</summary><p>'
                        + e(row["skillbook"]["text"]) + '</p><p>검토용 기술서입니다. '
                        '독립 검증과 사용권 확인이 끝나지 않았습니다.</p><p>기록: <code>'
-                       + e(row["content_sha256"]) + '</code></p></details></article>')
+                       + e(row["content_sha256"]) + '</code></p></details>'
+                       '<p>관련된 확인 순서 (같은 오류나 검증을 의미하지 않아요):</p><ul>'
+                       + ''.join('<li><a href="#case-' + e(case) + '">'
+                                 + e(BEGINNER_CASE_LABELS[case]) + '</a></li>'
+                                 for case in cases)
+                       + '</ul></article>')
     sections.append('<section class="journey-panel" id="learn" aria-labelledby="learn-title">'
                     '<h2 id="learn-title">오류를 예방하는 세 가지 기술 원리</h2>'
                     '<p>UCIE가 재구성한 검토용 기술 자료입니다. 배포나 자동 실행을 승인한 것은 아닙니다.</p>'

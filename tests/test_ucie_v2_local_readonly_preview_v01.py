@@ -432,6 +432,47 @@ class SeparateBeginnerStartTests(TestCase):
             self.assertIn(row["content_sha256"], self.html)
         self.assertIn("UCIE-CAPSULE-MCP-PROMPTS-GET-20261126-01", self.html)
 
+    def test_same_case_proof_and_related_technology_navigation(self):
+        from ucie_miner.ucie_v2_capsule_v01 import build_from_existing_ucie
+        capsule = build_from_existing_ucie()
+        with patch.object(subject, "build_fixed_demo",
+                          wraps=subject.build_fixed_demo) as builds:
+            html = subject.render_beginner_start_page()
+        self.assertEqual([entry.args for entry in builds.call_args_list],
+                         [(case,) for case in subject.EXAMPLE_IDS])
+        self.assertEqual(html, self.html)
+        for case in subject.EXAMPLE_IDS:
+            part = html.split('id="case-' + case + '"', 1)[1].split(
+                '<section class="journey-panel"', 1)[0]
+            with self.subTest(case=case):
+                self.assertRegex(part, 'data-case-evidence-sha256="[0-9a-f]{64}"')
+                self.assertEqual(part.count('class="case-evidence"'), 1)
+                self.assertIn('href="#try"', part)
+                self.assertIn('href="#learn"', part)
+                if case == "mcp-prompts":
+                    self.assertIn(capsule.official_source_url, part)
+                    self.assertIn(capsule.fixed_commit, part)
+                    self.assertEqual(part.count('class="review-card"'), 2)
+                    self.assertIn('data-proof-kind="historic-sdk"', part)
+                else:
+                    self.assertIn('data-proof-kind="synthetic-only"', part)
+                    self.assertIn("정상 통제 예제", part)
+                    self.assertNotIn(capsule.fixed_commit, part)
+                    self.assertNotIn('data-proof-kind="historic-sdk"', part)
+                self.assertEqual(html.count('href="#case-' + case + '"'), 3)
+        self.assertIn("같은 오류나 검증을 의미하지 않아요", html)
+
+    def test_beginner_rejects_forged_mcp_candidate_authority(self):
+        original = subject.build_fixed_demo
+        def forged(case):
+            result = original(case)
+            if case == "mcp-prompts":
+                result["linked_review_rows"][0]["rights_approved"] = True
+            return result
+        with patch.object(subject, "build_fixed_demo", side_effect=forged):
+            with self.assertRaises(subject.PreviewError):
+                subject.render_beginner_start_page()
+
     def test_beginner_cli_and_no_effects(self):
         out = StringIO()
         with patch("urllib.request.urlopen", side_effect=AssertionError("network")), patch(
