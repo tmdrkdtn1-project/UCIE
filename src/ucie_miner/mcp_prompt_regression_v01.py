@@ -32,6 +32,16 @@ CASES = (
     "missing_required_argument",
     "prompt_execution_error",
 )
+# New evidence remains separate from the four historical #3696 scenarios.
+ARGUMENT_REVIEW_CASES = (
+    "valid_typed_prompt", "invalid_typed_argument", "unexpected_argument",
+    "prompt_body_validation_error",
+)
+ARGUMENT_REVIEW_ISSUE = "https://github.com/modelcontextprotocol/python-sdk/issues/3974"
+ARGUMENT_REVIEW_PR = "https://github.com/modelcontextprotocol/python-sdk/pull/3989"
+ARGUMENT_REVIEW_SOURCE = "77001c96f9507be0f4d009b83210a384a5e08bda"
+ARGUMENT_REVIEW_PROMPT_BLOB = "32372a527a6e9b7d352b5371d524288342fd99b2"
+ARGUMENT_REVIEW_DISPATCHER_BLOB = "223373da0f69df50c94a15fd970b04ad3e433192"
 MAX_TRANSCRIPT_BYTES = 16_384
 INVALID_PARAMS = -32602
 INTERNAL_ERROR = -32603
@@ -48,6 +58,14 @@ def _request(case: str, request_id: int | str = 41) -> dict[str, Any]:
         params = {"name": "greet", "arguments": {}}
     elif case == "prompt_execution_error":
         params = {"name": "explode", "arguments": {}}
+    elif case in ARGUMENT_REVIEW_CASES:
+        # UCIE-owned strict fixture: one declared numeric string, no extra keys.
+        # This is not a universal upstream prompt schema or a customer request.
+        arguments = {"words": "ten" if case == "invalid_typed_argument" else "10"}
+        if case == "unexpected_argument":
+            arguments["extra"] = "fixture"
+        params = {"name": ("ucie_body_validation" if case == "prompt_body_validation_error"
+                           else "ucie_word_budget"), "arguments": arguments}
     else:
         raise ValueError("unsupported UCIE prompt scenario")
     return {"jsonrpc": "2.0", "id": request_id, "method": "prompts/get", "params": params}
@@ -57,25 +75,29 @@ def _response(case: str, request_id: int | str = 41, *,
               before_fix: bool = False, protocol: str = "2025-11-25") -> dict[str, Any]:
     """Authored fixture for contract checks; NOT an SDK response capture."""
     base: dict[str, Any] = {"jsonrpc": "2.0", "id": request_id}
-    if case == "valid_prompt":
+    if case in ("valid_prompt", "valid_typed_prompt"):
         base["result"] = {
             "messages": [{
                 "role": "user",
-                "content": {"type": "text", "text": "Hello, Ada"},
+                "content": {"type": "text", "text": (
+                    "Hello, Ada" if case == "valid_prompt" else "UCIE budget: 10")},
             }],
         }
         return base
-    if case in ("unknown_prompt", "missing_required_argument"):
+    if case in ("unknown_prompt", "missing_required_argument",
+                "invalid_typed_argument", "unexpected_argument"):
         code = INVALID_PARAMS
         if before_fix:
             code = 0 if protocol == "2025-11-25" else INTERNAL_ERROR
         base["error"] = {
             "code": code,
-            "message": "Unknown prompt" if case == "unknown_prompt"
-            else "Missing required arguments",
+            "message": {"unknown_prompt": "Unknown prompt",
+                        "missing_required_argument": "Missing required arguments",
+                        "invalid_typed_argument": "Invalid typed argument",
+                        "unexpected_argument": "Unexpected argument"}[case],
         }
         return base
-    if case == "prompt_execution_error":
+    if case in ("prompt_execution_error", "prompt_body_validation_error"):
         # This case is a non-input control, not evidence that PR #3696 fixed it.
         base["error"] = {"code": INTERNAL_ERROR, "message": "Internal error"}
         return base
@@ -83,7 +105,7 @@ def _response(case: str, request_id: int | str = 41, *,
 
 
 def _receipt(case: str, protocol: str, status: str, reason: str) -> dict[str, Any]:
-    return {
+    result = {
         "schema": SCHEMA,
         "case": case,
         "protocol_revision": protocol,
@@ -98,9 +120,19 @@ def _receipt(case: str, protocol: str, status: str, reason: str) -> dict[str, An
         "network_requests": 0,
         "persistent_writes": 0,
     }
+    if case in ARGUMENT_REVIEW_CASES:
+        result.update(source_pr=ARGUMENT_REVIEW_PR, upstream_merge_sha=None,
+                      source_issue=ARGUMENT_REVIEW_ISSUE,
+                      observed_source_commit=ARGUMENT_REVIEW_SOURCE,
+                      source_blob_pins=[ARGUMENT_REVIEW_PROMPT_BLOB,
+                                        ARGUMENT_REVIEW_DISPATCHER_BLOB],
+                      evidence_status="OPEN_UPSTREAM_ISSUE_FIRST_PARTY_FIXTURE_REVIEW_ONLY",
+                      upstream_fix_verified=False, first_fixed_release="NOT_VERIFIED",
+                      expected_scope="UCIE_STRICT_DECLARED_ARGUMENT_FIXTURE_ONLY")
+    return result
 
 
-def assess_transcript(value: Any) -> dict[str, Any]:
+def assess_transcript(value: Any, *, argument_review: bool = False) -> dict[str, Any]:
     """Assess one bounded JSON-RPC transcript using UCIE synthetic prompt names.
 
     Input shape: {"case", "protocol_revision", "request", "response"}.
@@ -123,7 +155,8 @@ def assess_transcript(value: Any) -> dict[str, Any]:
     case, protocol = value.get("case"), value.get("protocol_revision")
     if type(case) is not str or type(protocol) is not str:
         return generic
-    if case not in CASES or protocol not in PROTOCOLS:
+    if (type(argument_review) is not bool or protocol not in PROTOCOLS
+            or case not in (ARGUMENT_REVIEW_CASES if argument_review else CASES)):
         return generic
     rejected = lambda why: _receipt(case, protocol, "INPUT_REJECTED_NO_GO", why)
     violation = lambda why: _receipt(case, protocol, "CONTRACT_VIOLATION", why)
@@ -143,7 +176,7 @@ def assess_transcript(value: Any) -> dict[str, Any]:
     has_error, has_result = "error" in response, "result" in response
     if has_error == has_result:
         return violation("EXPECTED_EXACTLY_ONE_RESULT_OR_ERROR")
-    if case == "valid_prompt":
+    if case in ("valid_prompt", "valid_typed_prompt"):
         if has_error:
             return violation("VALID_PROMPT_REJECTED")
         expected = _response(case, request_id)["result"]
@@ -157,10 +190,13 @@ def assess_transcript(value: Any) -> dict[str, Any]:
     message = response["error"].get("message")
     if type(code) is not int or type(message) is not str or not (1 <= len(message) <= 512):
         return violation("MALFORMED_ERROR_ENVELOPE")
-    if case in ("unknown_prompt", "missing_required_argument"):
+    if case in ("unknown_prompt", "missing_required_argument",
+                "invalid_typed_argument", "unexpected_argument"):
         if code != INVALID_PARAMS:
             return violation("INPUT_FAILURE_MUST_BE_INVALID_PARAMS_MINUS_32602")
-        return _receipt(case, protocol, "CONTRACT_MATCH", "INVALID_PARAMS_MATCHES_SPEC")
+        return _receipt(case, protocol, "CONTRACT_MATCH",
+                        "INVALID_PARAMS_MATCHES_UCIE_STRICT_FIXTURE" if argument_review
+                        else "INVALID_PARAMS_MATCHES_SPEC")
     # Differentiate prompt-function exceptions from invalid input; no actual
     # upstream runtime behavior is asserted for this informational control.
     if code == INVALID_PARAMS:
@@ -244,14 +280,14 @@ def _decode_capture(raw: bytes) -> dict:
     return obj
 
 
-def assess_raw_transcript(raw: bytes) -> dict:
-    """Strict UCIE-owned fixture boundary; no transport or server execution."""
+def assess_raw_transcript(raw: bytes, *, argument_review: bool = False) -> dict:
+    """Strict fixture boundary; new argument-review cases require explicit opt-in."""
     try:
         obj = _decode_capture(raw)
     except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
         return _receipt("UNSPECIFIED", "UNSPECIFIED", "INPUT_REJECTED_NO_GO",
                         "RAW_CAPTURE_INVALID_OR_AMBIGUOUS")
-    return assess_transcript(obj)
+    return assess_transcript(obj, argument_review=argument_review)
 
 
 def assess_session_capture(captures: tuple, *, capture_complete: bool) -> dict:

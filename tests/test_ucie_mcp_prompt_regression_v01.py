@@ -260,5 +260,48 @@ class RawAndSessionCaptureTests(unittest.TestCase):
                 self.assertEqual(m.assess_raw_transcript(raw), m.assess_transcript(json.loads(raw)))
 
 
+class ArgumentReviewTests(unittest.TestCase):
+    def test_new_argument_cases_and_controls_in_both_protocols(self):
+        for protocol in m.PROTOCOLS:
+            for case in m.ARGUMENT_REVIEW_CASES:
+                payload = dict(case=case, protocol_revision=protocol,
+                               request=m._request(case), response=m._response(case))
+                expected = "CONTROL_ONLY" if case == "prompt_body_validation_error" else "CONTRACT_MATCH"
+                with self.subTest(protocol=protocol, case=case):
+                    r = m.assess_transcript(payload, argument_review=True)
+                    self.assertEqual(r["status"], expected)
+                    self.assertEqual(r, m.assess_raw_transcript(json.dumps(payload).encode(), argument_review=True))
+                    self.assertEqual(r["source_issue"], m.ARGUMENT_REVIEW_ISSUE)
+                    self.assertIsNone(r["upstream_merge_sha"])
+                    self.assertFalse(r["upstream_fix_verified"])
+                    self.assertFalse(r["sdk_executed"])
+                    self.assertFalse(r["customer_release_authorized"])
+                    if case == "valid_typed_prompt":
+                        payload["response"] = m._response("prompt_body_validation_error")
+                    elif case == "prompt_body_validation_error":
+                        payload["response"]["error"]["code"] = -32602
+                    else:
+                        payload["response"]["error"]["code"] = 0 if protocol == "2025-11-25" else -32603
+                    self.assertEqual(m.assess_transcript(payload, argument_review=True)["status"], "CONTRACT_VIOLATION")
+
+    def test_argument_review_requires_explicit_opt_in_and_is_not_historical_session(self):
+        case = "invalid_typed_argument"
+        payload = dict(case=case, protocol_revision=m.PROTOCOLS[0],
+                       request=m._request(case), response=m._response(case))
+        raw = json.dumps(payload).encode()
+        self.assertEqual(m.assess_transcript(payload)["status"], "INPUT_REJECTED_NO_GO")
+        self.assertEqual(m.assess_raw_transcript(raw)["status"], "INPUT_REJECTED_NO_GO")
+        self.assertEqual(m.assess_transcript(payload, argument_review=1)["status"], "INPUT_REJECTED_NO_GO")
+        self.assertEqual(m.assess_session_capture((raw,), capture_complete=True)["status"], "SESSION_CAPTURE_UNVERIFIED")
+        payload["response"]["id"] = 42
+        self.assertEqual(m.assess_transcript(payload, argument_review=True)["reason"], "REQUEST_RESPONSE_ID_MISMATCH")
+        payload["response"]["id"] = 41
+        payload["request"]["params"]["arguments"]["words"] = "outside-fixture"
+        self.assertEqual(m.assess_transcript(payload, argument_review=True)["status"], "INPUT_REJECTED_NO_GO")
+        duplicate = raw.replace(b'"id": 41', b'"id": 42, "id": 41', 1)
+        self.assertEqual(m.assess_raw_transcript(duplicate, argument_review=True)["status"], "INPUT_REJECTED_NO_GO")
+
+
+
 if __name__ == "__main__":
     unittest.main()

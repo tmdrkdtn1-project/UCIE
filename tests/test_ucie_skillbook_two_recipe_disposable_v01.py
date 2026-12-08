@@ -66,7 +66,13 @@ class TwoSkillBookDisposableConsumerTests(unittest.TestCase):
         with ZipFile(BytesIO(raw)) as archive:
             members = {name: archive.read(name) for name in archive.namelist()}
         manifest = json.loads(members["MANIFEST.json"])
-        self.assertEqual(manifest["version"], "0.1.1-draft")
+        self.assertEqual(manifest["version"], "0.1.2-draft")
+        self.assertEqual(manifest["git_recipe_revision_commit"],
+                         "04b25a9565232c31397b6d6d9780f6195ad80b6c")
+        self.assertEqual(manifest["git_recipe_previous_blob"],
+                         "a08e80d70cfa3935460731bb9979439904acd0b9")
+        self.assertEqual(manifest["sources_git_blob_sha1"]["skillbook_git_porcelain_recipe_v01.py"],
+                         "42894d28223b56c63ea219d7fab669f640ac7e2a")
         self.assertEqual(manifest["pinned_main_commit"], bundle.MAIN_COMMIT)
         self.assertEqual(manifest["git_recipe_revision_commit"],
                          bundle.GIT_RECIPE_REVISION_COMMIT)
@@ -301,6 +307,27 @@ class TwoSkillBookDisposableConsumerTests(unittest.TestCase):
         self.assertNotIn("second.txt", r.stdout.decode())
         self.assertFalse(result["export_approved"])
         self.assertFalse(result["independent_qa_verified"])
+
+    def test_revision_git_field_bound_through_real_bundle(self):
+        for xy, category in ((b"R ", "renamed"), (b"C ", "copied")):
+            data = b"".join(xy + b" dst" + str(i).encode("ascii")
+                            + b"\x00src" + str(i).encode("ascii") + b"\x00"
+                            for i in range(64))
+            with self.subTest(category=category):
+                self.assertEqual(data.count(b"\x00"), 128)
+                r = self._run(json.dumps({"action": "git-summary",
+                                          "payload_hex": data.hex()}).encode("ascii"))
+                self.assertEqual(r.returncode, 0, r.stderr.decode(errors="replace"))
+                result = json.loads(r.stdout)
+                self.assertEqual(result["result"]["total_entries"], 64)
+                self.assertEqual(result["result"]["counts"][category], 64)
+                self.assertFalse(result["export_approved"])
+        for data in (b"\x00" * 8192, b" M x\x00" * 65):
+            r = self._run(json.dumps({"action": "git-summary",
+                                      "payload_hex": data.hex()}).encode("ascii"))
+            self.assertEqual(r.returncode, 2)
+            self.assertEqual(json.loads(r.stdout)["status"],
+                             "UCIE_FIRST_PARTY_DRAFT_FAIL_CLOSED")
 
     def test_actual_python_isolated_scandir_consumer(self):
         r = self._run(b'{"action":"scandir-synthetic"}')
