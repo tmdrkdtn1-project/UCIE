@@ -397,3 +397,225 @@ def assess_expanded_revision_impacts(signals: tuple[dict, ...]) -> dict:
                   unpinned_direct_reference_asset_ids=graph["unpinned_direct_reference_asset_ids"],
                   history_persisted=False)
     return {**result, "receipt_sha256": _digest(result)}
+
+
+# Additive exact-PR review graph. Do not replace any historical repo-wide pin.
+SCOPED_TRANSPORT_SCHEMA = "UCIE_V2_B4_SCOPED_TRANSPORT_IMPACT_REVIEW_V01"
+TRANSPORT_BOOK = "UCIE-B4-STRUCTURED-RECEIPT-EDITORIAL-REVIEW"
+TRANSPORT_CONTRACT = "UCIE-B4-STRUCTURED-RECEIPT-MACHINE-CONTRACT-REVIEW"
+TRANSPORT_TRIAL = "UCIE-B4-STRUCTURED-RECEIPT-TRIAL-REVIEW"
+TRANSPORT_SCOPE_TEST = "test_ucie_b4_scoped_transport_review_v01.py"
+TRANSPORT_IMPACT_TEST = "test_ucie_b4_scoped_transport_impact_v01.py"
+
+
+def build_scoped_transport_review_graph() -> dict:
+    """Use the existing original chapter and exact scope; never execute trials."""
+    from .local_v1_priority_v01 import require_local_work
+    from .skillbook_structured_receipt_review_v01 import (
+        build_scoped_transport_hypothesis, build_editorial_record,
+        source_metadata, metadata_sha256, _review_digest,
+    )
+    require_local_work("VIRTUAL_LIBRARY")
+    hypothesis = build_scoped_transport_hypothesis()
+    review = hypothesis["scope_review"]
+    proposals = review["test_proposals"]
+    if (len(proposals) != 1 or hypothesis["content_sha256"] != _review_digest({
+            k: v for k, v in hypothesis.items() if k != "content_sha256"})
+            or hypothesis["editorial_record_sha256"] != _review_digest(build_editorial_record())
+            or hypothesis["hypothesis_id"] != proposals[0]["hypothesis_id"]
+            or review["historical_receipts_rebound"] is not False
+            or any(hypothesis[k] is not False for k in (
+                "actual_upstream_runtime_verified", "independent_qa_verified",
+                "rights_approved", "export_allowed"))):
+        raise RevisionImpactError("scoped transport hypothesis drift")
+    proposal = proposals[0]
+    scope_keys = ("scope_schema", "mechanism", "supporting_scopes",
+                  "required_preconditions", "shared_preconditions",
+                  "explicit_counterexamples", "test_contract")
+    scope_sha = _digest({k: proposal[k] for k in scope_keys})
+    if (proposal["scope_sha256"] != scope_sha
+            or hypothesis["hypothesis_id"] != "UCIE-SCOPED-HYP-" + scope_sha
+            or proposal["scope_satisfied_by_transfer_target"] is not False
+            or proposal["source_revision_authenticated"] is not False
+            or proposal["export_allowed"] is not False):
+        raise RevisionImpactError("scoped proposal identity drift")
+    rows = {r["source_id"]: r for r in source_metadata()}
+    if set(rows) != {"repo:python/cpython", "repo:PowerShell/PowerShell"}:
+        raise RevisionImpactError("transport parent source set drift")
+    anchors = {}
+    for item in proposal["supporting_scopes"]:
+        sid = item["source_id"]
+        if sid not in rows or sid in anchors:
+            raise RevisionImpactError("ambiguous transport parent source")
+        row = rows[sid]
+        number, pin = row["pr"], row["merge_sha"]
+        if (type(number) is not int or not 1 <= number <= 1_000_000_000
+                or type(pin) is not str or len(pin) != 40
+                or HEX_PIN.fullmatch(pin) is None
+                or item["evidence_reference"] != f"pr:{number}:{pin}"
+                or item["revision_hint"] != pin
+                or item["evidence_sha256"] != metadata_sha256(row)
+                or item["version_scope_claim"] != row["version_scope"]):
+            raise RevisionImpactError("transport parent reference drift")
+        anchors[sid] = {
+            "public_url": f"https://github.com/{sid[5:]}/pull/{number}",
+            "pr_number": number, "previous_pin": pin,
+            "library_item_id": item["library_item_id"],
+            "metadata_sha256": item["evidence_sha256"],
+            "version_scope_claim": item["version_scope_claim"],
+        }
+    if set(anchors) != set(rows):
+        raise RevisionImpactError("incomplete transport parents")
+    hid = hypothesis["hypothesis_id"]
+    assets = {
+        hid: {"sources": tuple(sorted(anchors)), "depends_on": (),
+              "tests": (TRANSPORT_SCOPE_TEST, TRANSPORT_IMPACT_TEST)},
+        TRANSPORT_BOOK: {"sources": (), "depends_on": (hid,),
+                         "tests": ("test_ucie_structured_receipt_editorial_input_v01.py",)},
+        TRANSPORT_CONTRACT: {"sources": (), "depends_on": (hid,),
+                             "tests": ("test_structured_process_receipt_v01.py",
+                                       "test_ucie_structured_receipt_consumer_v01.py")},
+        TRANSPORT_TRIAL: {"sources": (), "depends_on": (TRANSPORT_CONTRACT,),
+                          "tests": (TRANSPORT_SCOPE_TEST,)},
+    }
+    graph = {
+        "schema": SCOPED_TRANSPORT_SCHEMA,
+        "graph_scope": "ONE_SCOPED_TRANSPORT_HYPOTHESIS_FOUR_REVIEW_ASSETS",
+        "assets": tuple(sorted(assets)), "dependencies": assets,
+        "source_pins": {sid: row["previous_pin"] for sid, row in sorted(anchors.items())},
+        "exact_pr_anchors": dict(sorted(anchors.items())),
+        "previous_hypothesis_id": hid,
+        "previous_scope_sha256": scope_sha,
+        "asset_review_sha256s": {
+            hid: hypothesis["content_sha256"],
+            TRANSPORT_BOOK: hypothesis["editorial_record_sha256"],
+            TRANSPORT_CONTRACT: _review_digest(hypothesis["machine_contract"]),
+            TRANSPORT_TRIAL: _review_digest(hypothesis["test_recipe"]),
+        },
+        "trial_asset_digest_kind": "RECIPE_NOT_EXECUTED_RECEIPT",
+        "source_digest_kind": "SELECTED_PR_METADATA_NOT_UPSTREAM_BYTES",
+        "source_revision_authenticated": False,
+        "global_asset_coverage_verified": False,
+        "customer_release_authorized": False,
+    }
+    return {**graph, "graph_sha256": _digest(graph)}
+
+
+def review_scoped_transport_handoff(handoff: dict) -> dict:
+    """Read the two exact W04 cohorts, then reuse the existing affected closure.
+
+    All supporters are required for this one hypothesis. If either exact PR
+    cohort is incomplete or has competing changed pins, do not choose a new
+    version or propose a trial under an incomplete cross-source scope. A
+    same-pin metadata observation or absent observation never proves freshness.
+    """
+    from .library_search import search_linked_public_candidates, SCHEMA as W04_SCHEMA, MAX_LIMIT
+    graph = build_scoped_transport_review_graph()
+    cohorts = []
+    signals = []
+    blocked = []
+    linked_count = None
+    linkage_incomplete = False
+    for sid, anchor in graph["exact_pr_anchors"].items():
+        page = search_linked_public_candidates(
+            handoff, source_id=sid, query=f"pr:{anchor['pr_number']}:",
+            limit=MAX_LIMIT, group_revisions=False)
+        if (page["schema"] != W04_SCHEMA or page["auto_promoted"] is not False
+                or page["approved_or_exportable_items"] != 0
+                or page["network_requests"] != 0
+                or page["operating_database_writes"] != 0):
+            raise RevisionImpactError("W04 scoped review authority drift")
+        if page["status"] == "SOURCE_LINKAGE_INCOMPLETE_NO_GO":
+            linkage_incomplete = True
+            cohorts.append({"source_id": sid, "public_url": anchor["public_url"],
+                            "status": "HOLD_SOURCE_LINKAGE_INCOMPLETE",
+                            "previous_pin": anchor["previous_pin"],
+                            "candidate_pins": [], "metadata_observations": []})
+            blocked.append(sid)
+            continue
+        if page["status"] != "READ_ONLY_UNVERIFIED_LIBRARY_SEARCH_NO_GO":
+            raise RevisionImpactError("unexpected W04 status")
+        count = page["source_linked_count"]
+        total, returned = page["total_matches"], page["returned_count"]
+        if (type(count) is not int or count != len(handoff["tasks"])
+                or count != handoff["linked_revisions"]
+                or linked_count is not None and count != linked_count
+                or type(total) is not int or type(returned) is not int
+                or not 0 <= returned <= total <= count or returned > MAX_LIMIT
+                or returned != len(page["items"])):
+            raise RevisionImpactError("inconsistent scoped collection counts")
+        linked_count = count
+        groups = {}
+        for row in page["items"]:
+            pin, digest, identity = (row["revision_hint"], row["evidence_sha256"],
+                                     row["review_candidate_sha256"])
+            if (row["source_id"] != sid or row["public_url"] != anchor["public_url"]
+                    or row["lifecycle"] != "UNVERIFIED_CANDIDATE_ONLY"
+                    or row["human_approved"] is not False or row["export_allowed"] is not False
+                    or type(pin) is not str or len(pin) != 40 or HEX_PIN.fullmatch(pin) is None
+                    or any(type(x) is not str or len(x) != 64 or HEX_PIN.fullmatch(x) is None
+                           for x in (digest, identity))):
+                raise RevisionImpactError("exact transport cohort identity or authority drift")
+            groups.setdefault(pin, []).append({"review_candidate_sha256": identity,
+                                               "evidence_sha256": digest})
+        observations = [{"revision_hint": pin,
+                         "metadata": sorted(values, key=lambda v: v["review_candidate_sha256"])}
+                        for pin, values in sorted(groups.items())]
+        changed = sorted(set(groups) - {anchor["previous_pin"]})
+        if total != returned:
+            status = "HOLD_PARENT_COHORT_EXCEEDS_REVIEW_BOUND"
+            blocked.append(sid)
+        elif len(changed) > 1:
+            status = "HOLD_COMPETING_PARENT_REVISION_HINTS"
+            blocked.append(sid)
+        elif changed:
+            status = "CANDIDATE_PARENT_CHANGE_REVIEW_ONLY"
+            signals.append({"source_id": sid, "previous_pin": anchor["previous_pin"],
+                            "candidate_pin": changed[0]})
+        elif groups:
+            status = "KNOWN_PARENT_PIN_METADATA_ONLY_NO_RETEST"
+        else:
+            status = "NO_PARENT_OBSERVATION_NOT_FRESHNESS_PROOF"
+        cohorts.append({"source_id": sid, "public_url": anchor["public_url"],
+                        "status": status, "previous_pin": anchor["previous_pin"],
+                        "candidate_pins": changed, "metadata_observations": observations,
+                        "returned_count": returned, "total_matches": total})
+    if linkage_incomplete and linked_count is not None:
+        raise RevisionImpactError("inconsistent source linkage between cohorts")
+    # Only complete exact anchors can become candidate revision signals. Use
+    # the existing graph engine for closure, never invent an executable path.
+    impact = _assess_graph(tuple(signals) if not blocked else (), graph,
+                           graph["source_pins"], graph["dependencies"])
+    affected = set(impact["affected_assets"])
+    blocked_assets = set(graph["assets"]) if blocked else set()
+    result = {
+        **impact, "schema": SCOPED_TRANSPORT_SCHEMA,
+        "status": ("HOLD_SOURCE_LINKAGE_INCOMPLETE" if linkage_incomplete else
+                   "HOLD_SCOPED_PARENT_COHORT_UNRESOLVED" if blocked else impact["status"]),
+        "graph_sha256": graph["graph_sha256"],
+        "previous_hypothesis_id": graph["previous_hypothesis_id"],
+        "previous_scope_sha256": graph["previous_scope_sha256"],
+        "cohorts": cohorts, "source_linked_count": linked_count,
+        "unresolved_parent_source_ids": sorted(blocked),
+        "unresolved_parent_asset_ids": sorted(blocked_assets),
+        "asset_review_states": [
+            {"asset_id": aid,
+             "status": ("HOLD_PARENT_COHORT_UNRESOLVED" if aid in blocked_assets else
+                        "HOLD_CANDIDATE_CHANGE_RETEST_PROPOSED" if aid in affected else
+                        "HISTORIC_EVIDENCE_PRESERVED_NO_NEW_PROOF"),
+             "previous_review_sha256": graph["asset_review_sha256s"][aid],
+             "export_allowed": False}
+            for aid in graph["assets"]],
+        # Do not call the closure's unaffected set fresh when a cohort blocks it.
+        "unaffected_assets": sorted(set(impact["unaffected_assets"]) - blocked_assets),
+        "historical_receipts_rebound": False, "history_persisted": False,
+        "current_applicability_verified": False,
+        "source_revision_authenticated": False,
+    }
+    return {**result, "receipt_sha256": _digest(result)}
+
+
+def review_existing_scoped_transport_library(root) -> dict:
+    """Explicit opt-in through the same existing query-only W04 reader."""
+    from .ucie_v2_b4_w02_evidence_intake_gate_v01 import read_existing_collection_handoff
+    return review_scoped_transport_handoff(read_existing_collection_handoff(root))
