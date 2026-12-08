@@ -6,7 +6,7 @@ No network, private code, operating DB or owner V04 access; no auto-promotion.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 
 SCHEMA = "UCIE_VERIFIED_TECH_CAPSULE_V01_REVIEW_ONLY"
 CASE_ID = "mcp-prompts"
@@ -52,6 +52,33 @@ class Capsule:
 
 def _same(got: object, value: object) -> bool:
     return type(got) is type(value) and got == value
+
+
+def _canonical_capsule() -> Capsule:
+    """One fixed review-only record, shared by construction and consumption."""
+    return Capsule(
+        capsule_id=CAPSULE_ID, case_id=CASE_ID,
+        skillbook_id=SKILLBOOK_ID,
+        official_source_url=PR, official_spec_url=SPEC,
+        old_commit=BASE_COMMIT, fixed_commit=FIX_COMMIT,
+        first_party_sdk_ci_url=REAL_SDK_CI, historic_sdk_calls=16,
+        synthetic_issue="CONTRACT_VIOLATION",
+        synthetic_control="CONTRACT_MATCH",
+        independent_qa="NOT_VERIFIED", rights="NOT_APPROVED",
+        customer_release="NOT_AUTHORIZED", fixed_published_version="NOT_VERIFIED",
+        source_revision_status="HISTORIC_PIN_REVIEWED_FRESH_REVALIDATION_PENDING",
+        machine_recipe=RECIPE,
+        safe_next_step="사용 중인 MCP SDK 버전과 요청 상황부터 확인해 보세요. 코드는 보내지 마세요.",
+    )
+
+
+def _require_canonical_capsule(capsule: Capsule) -> None:
+    """A frozen record or matching ID alone is not a validated claim."""
+    expected = _canonical_capsule()
+    if (type(capsule) is not Capsule
+            or any(not _same(getattr(capsule, field.name, None), getattr(expected, field.name))
+                   for field in fields(Capsule))):
+        raise CapsuleContractError("capsule claim or identity mismatch")
 
 
 def build_capsule(guide: dict, issue: dict, control: dict) -> Capsule:
@@ -116,20 +143,7 @@ def build_capsule(guide: dict, issue: dict, control: dict) -> Capsule:
         )
         if any(not _same(record.get(k), value) for k, value in checked):
             raise CapsuleContractError("invalid first-party synthetic receipt")
-    return Capsule(
-        capsule_id=CAPSULE_ID, case_id=CASE_ID,
-        skillbook_id=SKILLBOOK_ID,
-        official_source_url=PR, official_spec_url=SPEC,
-        old_commit=BASE_COMMIT, fixed_commit=FIX_COMMIT,
-        first_party_sdk_ci_url=REAL_SDK_CI, historic_sdk_calls=16,
-        synthetic_issue=issue["result_code"],
-        synthetic_control=control["result_code"],
-        independent_qa="NOT_VERIFIED", rights="NOT_APPROVED",
-        customer_release="NOT_AUTHORIZED", fixed_published_version="NOT_VERIFIED",
-        source_revision_status="HISTORIC_PIN_REVIEWED_FRESH_REVALIDATION_PENDING",
-        machine_recipe=RECIPE,
-        safe_next_step="사용 중인 MCP SDK 버전과 요청 상황부터 확인해 보세요. 코드는 보내지 마세요.",
-    )
+    return _canonical_capsule()
 
 
 def build_from_existing_ucie() -> Capsule:
@@ -146,8 +160,7 @@ def build_from_existing_ucie() -> Capsule:
 def evaluate_applicability(capsule: Capsule, *, version: str | None = None,
                            transport: str | None = None,
                            protocol_mode: str | None = None) -> dict:
-    if type(capsule) is not Capsule or capsule.capsule_id != CAPSULE_ID:
-        raise CapsuleContractError("unknown capsule")
+    _require_canonical_capsule(capsule)
     vals = (version, transport, protocol_mode)
     if any(v is not None and (type(v) is not str or len(v) > 64) for v in vals):
         raise CapsuleContractError("invalid declared environment")

@@ -6,7 +6,7 @@ All calls to source modules operate on deterministic UCIE-owned fixtures.
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, fields, replace
 import json
 import re
 import unittest
@@ -120,6 +120,34 @@ class V2CapsuleTests(unittest.TestCase):
     def test_synthetic_record_type_forgery_rejected(self):
         self.reject(lambda g, i, q: i.__setitem__("fixture_evaluated", 1))
         self.reject(lambda g, i, q: q.__setitem__("network_requests", False))
+
+    def test_reused_capsule_claims_validated_at_both_boundaries(self):
+        good = c.build_from_existing_ucie()
+        applicability = c.evaluate_applicability(good)
+        for field in fields(good):
+            value = getattr(good, field.name)
+            altered = "ALTERED_" + field.name if type(value) is str else 17
+            bad = replace(good, **{field.name: altered})
+            with self.subTest(field=field.name, boundary="applicability"):
+                with self.assertRaises(c.CapsuleContractError):
+                    c.evaluate_applicability(bad)
+            with self.subTest(field=field.name, boundary="explanation"):
+                with self.assertRaises(c.CapsuleContractError):
+                    c.explain_for_beginner(bad, applicability)
+
+    def test_value_equal_wrong_claim_types_rejected_at_both_boundaries(self):
+        class TextSubclass(str):
+            pass
+
+        good = c.build_from_existing_ucie()
+        applicability = c.evaluate_applicability(good)
+        for bad in (replace(good, historic_sdk_calls=16.0),
+                    replace(good, rights=TextSubclass(good.rights)),
+                    object.__new__(c.Capsule)):
+            with self.assertRaises(c.CapsuleContractError):
+                c.evaluate_applicability(bad)
+            with self.assertRaises(c.CapsuleContractError):
+                c.explain_for_beginner(bad, applicability)
 
     def test_unknown_customer_version_holds(self):
         r = c.evaluate_applicability(c.build_from_existing_ucie())
