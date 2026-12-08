@@ -192,6 +192,15 @@ def _editorial_search_text(draft: dict, summary: dict) -> str:
     return " ".join(fields).casefold()
 
 
+def _editorial_query_matches(query: str, searchable: str) -> bool:
+    """Use token boundaries for registered domain labels, not prose fragments."""
+    term = query.casefold()
+    if term in {label.casefold() for label in ALLOWED_DOMAINS}:
+        return re.search(r"(?<![a-z0-9])" + re.escape(term) + r"(?![a-z0-9])",
+                         searchable) is not None
+    return term in searchable
+
+
 def _review_domains(draft: dict) -> list[str]:
     domains = set()
     for source in draft["sources"]:
@@ -607,7 +616,7 @@ def search_federated(root: Path, *, filters: dict, public_reader=None,
             item = _review_summary(
                 draft, editorial_observations, pinned_review_history)
             searchable = _editorial_search_text(draft, item)
-            if ((not q or q.casefold() in searchable)
+            if (_editorial_query_matches(q, searchable)
                     and (not domain or domain in item["domains"])):
                 pending.append(item)
         pending = pending[:limit]

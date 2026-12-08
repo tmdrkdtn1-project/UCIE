@@ -55,6 +55,26 @@ class DefaultReceiptShelfTests(unittest.TestCase):
             self.assertIn(self.pilot["draft_sha256"], {
                 row["draft_sha256"] for row in self.search(query)["editorial_review_candidates"]})
 
+    def test_git_domain_query_excludes_unrelated_prose_not_real_references(self):
+        text = catalog._editorial_search_text(
+            self.new, {"topic": self.new["topic"],
+                       "source_ids": [s["source_id"] for s in self.new["sources"]]})
+        # Preserve the source text and demonstrate the original false match.
+        self.assertIn("legitimately", text)
+        self.assertIn("git", text)
+        for query in ("Git", "git", "GIT"):
+            with self.subTest(query=query):
+                report = self.search(query)
+                self.assertEqual({r["draft_sha256"] for r in
+                                  report["editorial_review_candidates"]},
+                                 {self.pilot["draft_sha256"]})
+                self.assertEqual(report["public_shelf_status"], "NOT_REQUESTED")
+        self.assertIn(self.new["draft_sha256"], {
+            r["draft_sha256"] for r in self.search("PowerShell")["editorial_review_candidates"]})
+        self.assertEqual({r["draft_sha256"] for r in
+                          self.search("Python")["editorial_review_candidates"]},
+                         {self.pilot["draft_sha256"], self.new["draft_sha256"]})
+
     def test_detail_and_legacy_no_id_and_explicit_only(self):
         self.assertEqual(catalog.inspect_review_candidate()["candidate"], self.pilot)
         view = catalog.inspect_review_candidate(self.new["draft_sha256"])

@@ -106,5 +106,33 @@ class ReceiptCatalogRoutingTests(unittest.TestCase):
             self.assertIn('repo:python/cpython', terms)
 
 
+    def test_registered_domain_tokens_do_not_match_prose_fragments(self):
+        cases = (
+            ("Git", "legitimately digit digital", False),
+            ("GIT", "doc:git/git", True),
+            ("Git", "GitHub", False),
+            ("Git", "git_status", True),
+            ("Git", "Git\uC758", True),
+            ("Git", "a real Git reference in another topic", True),
+            ("Python", "pythonista", False),
+            ("Python", "repo:python/cpython", True),
+            ("PowerShell", "powershellish", False),
+            ("PowerShell", "repo:PowerShell/PowerShell", True),
+            ("MCP/API", "MCP/API integration", True),
+            ("GitHub Actions Runner", "GitHub Actions Runner image", True),
+            ("", "anything", True),
+            ("BOUNDED_METADATA", "BOUNDED_METADATA_COMPARISON_REVIEW", True),
+            ("scand", "scandir", True),
+            ("\uc778\ucf54\ub529", "\uc778\ucf54\ub529\uc624\ub958", True),
+            ("stderr", "capture stdout and stderr", True),
+            ("cp949", "subprocess stdout stderr utf-8 cp949", True),
+            ("utf-8", "strict UTF-8 JSON", True),
+            ("missing", "unrelated text", False),
+        )
+        for query, body, expected in cases:
+            with self.subTest(query=query, body=body):
+                self.assertEqual(
+                    catalog._editorial_query_matches(query, body.casefold()), expected)
+
 if __name__ == '__main__':
     unittest.main()
