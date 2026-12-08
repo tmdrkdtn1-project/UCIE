@@ -61,6 +61,10 @@ def summarize_porcelain_v1_z(
         return _report(counts, 0)
     if not payload.endswith(b"\x00"):
         raise PorcelainSummaryError("incomplete NUL-delimited status record")
+    # Each entry uses at most two NUL-delimited fields. Reject an impossible
+    # field count before allocating the split list.
+    if payload.count(b"\x00") > 2 * max_entries:
+        raise PorcelainSummaryError("Git status field budget exceeded")
     fields = payload[:-1].split(b"\x00")
     i, entries = 0, 0
     while i < len(fields):

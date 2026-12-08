@@ -15,13 +15,14 @@ from zipfile import BadZipFile, ZIP_STORED, ZipFile, ZipInfo
 SCHEMA = "UCIE_SKILLBOOK_TWO_RECIPE_DISPOSABLE_DRAFT_V01"
 MAIN_COMMIT = "c41460cd708ca911b64330ccded603fae5e552f3"
 # Original authored materials retain their historical main source pin.
-# Additive capture-result classifier is pinned separately to the reviewed draft.
-GIT_RECIPE_REVISION_COMMIT = "c7c8ff91a9baed321fd4bc3ae03392ea926c6f51"
-GIT_RECIPE_PREVIOUS_BLOB = "aff4375e5fd964edf8e47b46f171e676e768f6b2"
-DRAFT_VERSION = "0.1.1-draft"
+# Each recipe revision is pinned to its reviewed source commit. Earlier drafts
+# remain reproducible from their original commits, not through the current pin.
+GIT_RECIPE_REVISION_COMMIT = "04b25a9565232c31397b6d6d9780f6195ad80b6c"
+GIT_RECIPE_PREVIOUS_BLOB = "a08e80d70cfa3935460731bb9979439904acd0b9"
+DRAFT_VERSION = "0.1.2-draft"
 SOURCE_BLOBS = {
     "skillbook_scandir_recipe_v01.py": "6a26ea59cfebdd8d548fb88fd8a5039c5e16ac38",
-    "skillbook_git_porcelain_recipe_v01.py": "a08e80d70cfa3935460731bb9979439904acd0b9",
+    "skillbook_git_porcelain_recipe_v01.py": "42894d28223b56c63ea219d7fab669f640ac7e2a",
 }
 PRODUCT_BLOBS = {
     "skillbook_product_v01.py": "666d4c3bd1549b353748f6ada6dc4eb8f9924e98",
@@ -71,7 +72,7 @@ from zipfile import ZipFile
 
 BLOBS = {
     "skillbook_scandir_recipe_v01.py": "6a26ea59cfebdd8d548fb88fd8a5039c5e16ac38",
-    "skillbook_git_porcelain_recipe_v01.py": "a08e80d70cfa3935460731bb9979439904acd0b9",
+    "skillbook_git_porcelain_recipe_v01.py": "42894d28223b56c63ea219d7fab669f640ac7e2a",
 }
 SCHEMA = "UCIE_SKILLBOOK_TWO_RECIPE_DISPOSABLE_DRAFT_V01"
 CONTENT_SCHEMA = "UCIE_TWO_AUTHORED_SKILLBOOKS_V01"
@@ -114,9 +115,9 @@ def _run():
         manifest = json.loads(archive.read("MANIFEST.json"))
         if (type(manifest) is not dict
                 or manifest.get("schema") != SCHEMA
-                or manifest.get("version") != "0.1.1-draft"
-                or manifest.get("git_recipe_revision_commit") != "c7c8ff91a9baed321fd4bc3ae03392ea926c6f51"
-                or manifest.get("git_recipe_previous_blob") != "aff4375e5fd964edf8e47b46f171e676e768f6b2"
+                or manifest.get("version") != "0.1.2-draft"
+                or manifest.get("git_recipe_revision_commit") != "04b25a9565232c31397b6d6d9780f6195ad80b6c"
+                or manifest.get("git_recipe_previous_blob") != "a08e80d70cfa3935460731bb9979439904acd0b9"
                 or manifest.get("content_schema") != CONTENT_SCHEMA
                 or manifest.get("principle_schema") != "UCIE_SKILLBOOK_CROSS_SOURCE_PRINCIPLE_V01"
                 or type(manifest.get("principle_content_sha256")) is not str

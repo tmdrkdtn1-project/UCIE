@@ -288,5 +288,45 @@ class GitPorcelainSkillBook002Tests(unittest.TestCase):
             ui.render_chapter(altered)
 
 
+class GitFieldBudgetTests(unittest.TestCase):
+    def test_field_preflight_preserves_rename_copy_boundary(self):
+        for kind, category in ((b"R ", "renamed"), (b"C ", "copied")):
+            payload = b"".join(kind + b" dst" + str(i).encode("ascii") + b"\x00src" + str(i).encode("ascii") + b"\x00" for i in range(64))
+            with self.subTest(category=category):
+                self.assertEqual(payload.count(b"\x00"), 128)
+                report = recipe.summarize_porcelain_v1_z(payload)
+                self.assertEqual(report["total_entries"], 64)
+                self.assertEqual(report["counts"][category], 64)
+                with self.assertRaises(recipe.PorcelainSummaryError):
+                    recipe.summarize_porcelain_v1_z(payload + b" M over\x00")
+                with self.assertRaises(recipe.PorcelainSummaryError):
+                    recipe.summarize_porcelain_v1_z(payload, max_entries=63)
+
+    def test_impossible_field_count_rejected_before_path_parsing(self):
+        for payload, budget in ((b" M x\x00" + b"\x00"*8190, 64),
+                                (b" M x\x00"*1600, 64),
+                                (b" M x\x00\x00\x00", 1)):
+            # Keep each sample in the byte budget so the field gate is tested.
+            payload = payload[:recipe.MAX_BYTES]
+            with self.subTest(budget=budget, size=len(payload)), patch.object(
+                    recipe, "_opaque_relative_name", side_effect=AssertionError("field gate too late")):
+                with self.assertRaisesRegex(recipe.PorcelainSummaryError, "field budget exceeded"):
+                    recipe.summarize_porcelain_v1_z(payload, max_entries=budget)
+                if budget == 64:
+                    report = recipe.classify_status_capture(
+                        0, payload, b"", capture_complete=True, argv_suffix=recipe.STATUS_CAPTURE_ARGS)
+                    self.assertEqual(report["result"], "STATUS_FORMAT_OR_BUDGET_REJECTED")
+                    self.assertIsNone(report["counts"])
+
+    def test_field_bound_does_not_replace_entry_or_syntax_bound(self):
+        with self.assertRaisesRegex(recipe.PorcelainSummaryError, "entry budget exceeded"):
+            recipe.summarize_porcelain_v1_z(b" M x\x00 M y\x00", max_entries=1)
+        with self.assertRaisesRegex(recipe.PorcelainSummaryError, "missing second"):
+            recipe.summarize_porcelain_v1_z(b"R  dst\x00", max_entries=1)
+        with self.assertRaises(recipe.PorcelainSummaryError):
+            recipe.summarize_porcelain_v1_z(b" M x\x00\x00", max_entries=1)
+
+
+
 if __name__ == "__main__":
     unittest.main()
