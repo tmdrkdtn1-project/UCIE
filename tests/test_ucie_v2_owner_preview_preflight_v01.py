@@ -46,7 +46,7 @@ class OwnerB1B5PreflightTests(TestCase):
         self.assertIn("OFFLINE_B1_B5_STATIC_CONTRACT_VERIFIED_ONLY",
                       output.getvalue())
 
-    def test_cli_accepts_only_two_explicit_modes(self):
+    def test_cli_accepts_only_one_explicit_mode(self):
         for opts in ([],["--check","--open"],["--output","C:/private"],
                      ["--url","https://outside.example"],["--open","--check"]):
             with self.subTest(opts=opts):
@@ -174,3 +174,81 @@ class UCIEThirdTechnologyInLocalAcceptanceTests(TestCase):
         self.assertEqual(html.count('id="vlib-heldout-generalization"'),1)
         self.assertIn("ALL_OUTPUTS_ANONYMIZED",html)
         self.assertEqual(report["network_requests"],0)
+
+
+class OwnerBeginnerPreflightTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.report, cls.html = s.build_beginner_preflight()
+
+    def test_real_beginner_source_and_navigation_contract(self):
+        self.assertEqual(self.report["schema"], s.BEGINNER_SCHEMA)
+        self.assertEqual(self.report["linked_case_proof_count"], 4)
+        self.assertEqual(self.report["related_learning_asset_count"], 3)
+        self.assertEqual(self.report["official_links_count"], 3)
+        self.assertEqual(self.report["actual_novice_trials"], 0)
+        for key in ("owner_edge_browser_viewed_new_head",
+                    "actual_keyboard_responsive_qa_pass",
+                    "independent_qa_verified", "rights_approved",
+                    "customer_release_authorized", "file_written_by_preflight"):
+            self.assertIs(self.report[key], False)
+        self.assertEqual(self.report["operating_database_writes"], 0)
+        self.assertNotIn("b5-current-three-arm-study", self.html)
+        parser = s._PageScanner()
+        parser.feed(self.html)
+        parser.close()
+        self.assertFalse(parser.violations)
+        self.assertEqual(len(parser.links), 38)
+
+    def test_beginner_rejects_missing_proof_scope_and_wrong_navigation(self):
+        from ucie_miner.ucie_v2_capsule_v01 import build_from_existing_ucie
+        capsule = build_from_existing_ucie()
+        for bad in (
+            self.html.replace('href="#try"', 'href="#missing"', 1),
+            self.html.replace(capsule.official_source_url, "https://outside.invalid"),
+            self.html.replace('id="learn"', 'id="missing-learn"'),
+            self.html.replace("</body>", '<div id="solve"></div></body>'),
+            self.html + "<script></script>",
+            self.html.replace('class="case-evidence"', 'class="missing"', 1),
+            self.html.replace("고객 배포: 불가", "고객 배포 승인"),
+            self.html + "b5-current-three-arm-study",
+        ):
+            with self.subTest(changed=bad != self.html):
+                self.assertNotEqual(bad, self.html)
+                with patch.object(s, "render_beginner_start_page", return_value=bad):
+                    with self.assertRaises(s.PreflightError):
+                        s.build_beginner_preflight()
+
+    def test_beginner_check_and_open_are_explicit_and_distinct(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        import json
+        with patch.object(s, "build_beginner_preflight",
+                          return_value=(self.report, self.html)), patch.object(
+                s, "build_owner_preflight", side_effect=AssertionError("review path")):
+            with patch.object(s, "save_fixed_temp_preview",
+                              side_effect=AssertionError("write on check")):
+                out = StringIO()
+                with redirect_stdout(out):
+                    self.assertEqual(s.main(["--check-beginner"]), 0)
+                self.assertEqual(json.loads(out.getvalue()), self.report)
+            handler = Mock()
+            with tempfile.TemporaryDirectory() as folder, patch.object(
+                    s, "os", SimpleNamespace(name="nt", startfile=handler)), patch.object(
+                    s.tempfile, "gettempdir", return_value=folder), redirect_stdout(StringIO()):
+                self.assertEqual(s.main(["--open-beginner"]), 0)
+                path = Path(folder) / (s.PAGE_PREFIX + self.report["page_sha256"][:16] + ".html")
+                self.assertEqual(path.read_bytes(), self.html.encode("utf-8"))
+                handler.assert_called_once_with(str(path))
+                path.write_bytes(b"altered")
+                with redirect_stderr(StringIO()):
+                    self.assertEqual(s.main(["--open-beginner"]), 2)
+                self.assertEqual(path.read_bytes(), b"altered")
+                self.assertEqual(handler.call_count, 1)
+            with patch.object(s, "os", SimpleNamespace(name="posix")), patch.object(
+                    s, "save_fixed_temp_preview", side_effect=AssertionError("write")), redirect_stderr(StringIO()):
+                self.assertEqual(s.main(["--open-beginner"]), 2)
+        for flags in (["--check-beginner", "--open-beginner"],
+                      ["--open-beginner", "unexpected-path"]):
+            with redirect_stderr(StringIO()):
+                self.assertEqual(s.main(flags), 2)
