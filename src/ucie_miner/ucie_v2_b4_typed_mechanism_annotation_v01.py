@@ -148,3 +148,88 @@ def compare_draft_annotations(records: list[dict], annotations: list[dict]) -> d
         "operating_database_writes": 0,
     }
     return {**result, "content_sha256": _hash(result)}
+
+
+SCOPE_SCHEMA = "UCIE_V2_B4_SCOPE_BOUND_ANNOTATION_REVIEW_V02"
+
+
+def compare_scoped_draft_annotations(records: list[dict], annotations: list[dict]) -> dict:
+    """Opt-in revision-safe proposals; keep historical V01 identities intact.
+
+    A scope digest binds declared source revision, version, dependencies and
+    each supporter's preconditions/exclusions. Neither common nor combined
+    conditions are evidence that an actual transfer target satisfies them.
+    """
+    from .library_entry import build_library_entry
+
+    legacy = compare_draft_annotations(records, annotations)
+    sources = {}
+    for record in records:
+        entry = build_library_entry(record)
+        source = {
+            key: entry[key] for key in (
+                "library_item_id", "source_id", "evidence_reference",
+                "evidence_sha256", "revision_hint", "kind", "purpose_code",
+                "version_scope_claim")
+        }
+        source["dependencies"] = sorted(entry["dependencies"])
+        identity = source["library_item_id"]
+        if identity in sources and sources[identity] != source:
+            raise AnnotationError("same evidence identity with conflicting scope")
+        sources[identity] = source
+
+    annotations_by_id = {row["library_item_id"]: row
+                         for row in legacy["reviewed_annotations"]}
+    proposals = []
+    for proposal in legacy["test_proposals"]:
+        supporters = []
+        for identity in proposal["supporting_item_ids"]:
+            source = sources[identity]
+            annotation = annotations_by_id[identity]
+            if (annotation["source_id"] != source["source_id"]
+                    or annotation["source_digest"] != source["evidence_sha256"]
+                    or annotation["version_scope_claim"] != source["version_scope_claim"]):
+                raise AnnotationError("annotation source scope drift")
+            supporters.append({
+                **source,
+                "preconditions": list(annotation["preconditions"]),
+                "counterexamples": list(annotation["counterexamples"]),
+            })
+        conditions = [set(row["preconditions"]) for row in supporters]
+        scope = {
+            "scope_schema": SCOPE_SCHEMA,
+            "mechanism": proposal["mechanism"],
+            "supporting_scopes": supporters,
+            "required_preconditions": sorted(set.union(*conditions)),
+            "shared_preconditions": sorted(set.intersection(*conditions)),
+            "explicit_counterexamples": proposal["explicit_counterexamples"],
+            "test_contract": proposal["test_contract"],
+        }
+        scope_sha = _hash(scope)
+        proposals.append({
+            **scope,
+            "hypothesis_id": "UCIE-SCOPED-HYP-" + scope_sha,
+            "scope_sha256": scope_sha,
+            "legacy_hypothesis_id": proposal["hypothesis_id"],
+            "status": "REVIEW_ONLY_TEST_PROPOSAL_NOT_TECHNICAL_FACT",
+            "scope_satisfied_by_transfer_target": False,
+            "source_revision_authenticated": False,
+            "independent_qa_verified": False,
+            "export_allowed": False,
+        })
+    result = {
+        "schema": SCOPE_SCHEMA,
+        "legacy_review_sha256": legacy["content_sha256"],
+        "test_proposals": proposals,
+        "held_mechanisms": legacy["held_mechanisms"],
+        "unreviewed_queue_count": legacy["unreviewed_queue_count"],
+        "historical_receipts_rebound": False,
+        "actual_first_party_trials_executed": False,
+        "source_revision_authenticated": False,
+        "independent_qa_verified": False,
+        "rights_approved": False,
+        "customer_release_authorized": False,
+        "network_requests": 0,
+        "operating_database_writes": 0,
+    }
+    return {**result, "content_sha256": _hash(result)}
