@@ -239,6 +239,37 @@ class PinnedSourceReviewTests(unittest.TestCase):
                                                 "uncommitted or oversized journal"):
                         review.inspect_review_journal(data)
 
+    def test_overbudget_existing_journal_preserved_on_read_and_append(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "UCIE"
+            folder = root / "runtime" / "skillbook_manual_review"
+            folder.mkdir(parents=True)
+            target = folder / review.REVIEW_FILE
+            lock = folder / (review.REVIEW_FILE + ".lock")
+            event = review.propose_source_review(
+                review.verify_pinned_raw_bytes(self.source_id, self.raw))
+            valid, _ = review.extend_review_journal(b"", event)
+            with patch.object(review, "_owner_root", return_value=root.resolve()):
+                for invalid in (b"\n" * review.MAX_JOURNAL_BYTES,
+                                b"\r" * (review.MAX_JOURNAL_BYTES - 1) + b"\n",
+                                b"\r\n" * (review.MAX_JOURNAL_BYTES // 2),
+                                valid[:-1]):
+                    with self.subTest(size=len(invalid), prefix=invalid[:2]):
+                        target.write_bytes(invalid)
+                        with self.assertRaises(review.SourceReviewError):
+                            review.read_isolated_review_journal(root)
+                        with self.assertRaises(review.SourceReviewError):
+                            review.persist_review_event(root, event, owner_opt_in=True)
+                        self.assertEqual(target.read_bytes(), invalid)
+                        self.assertFalse(lock.exists())
+                        self.assertEqual(list(folder.iterdir()), [target])
+                lock.write_bytes(b"synthetic existing lock")
+                with self.assertRaises(review.SourceReviewError):
+                    review.persist_review_event(root, event, owner_opt_in=True)
+                self.assertEqual(lock.read_bytes(), b"synthetic existing lock")
+                self.assertEqual(target.read_bytes(), invalid)
+
+
     def test_event_forged_release_and_approval_flags_blocked(self):
         source = review.verify_pinned_raw_bytes(self.source_id, self.raw)
         event = review.propose_source_review(source)
