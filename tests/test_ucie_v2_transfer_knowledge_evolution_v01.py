@@ -117,6 +117,83 @@ class KnowledgeEvolutionTests(TestCase):
         with self.assertRaises(e.EvolutionError):
             e.validate_knowledge_index(bad)
 
+    def test_counterexample_attribution_requires_actual_heldout_source(self):
+        state = e.build_knowledge_index()
+        pins = state["concepts"][0]["source_pins"]
+        for sid in sorted(pins):
+            for claim in sorted(e.ALLOWED_CLAIMS):
+                with self.subTest(source=sid, claim=claim):
+                    kwargs = dict(source_id=sid, claim_code=claim,
+                                  reason_code="FIRST_PARTY_COUNTEREXAMPLE",
+                                  observed_pin=pins[sid])
+                    if (sid == "repo:modelcontextprotocol/python-sdk"
+                            and claim != "BOUNDED_INPUT_AND_EXPLICIT_SCOPE"):
+                        recorded = e.record_review_observation(state, **kwargs)
+                        self.assertEqual(recorded["event_count"], 1)
+                        self.assertEqual(e.record_review_observation(recorded, **kwargs), recorded)
+                    else:
+                        with self.assertRaises(e.EvolutionError):
+                            e.record_review_observation(state, **kwargs)
+
+    def test_rehashed_counterexample_with_wrong_parent_source_is_rejected(self):
+        for sid in ("doc:python/cpython", "doc:git/git"):
+            for claim in ("ALL_OUTPUTS_ANONYMIZED", "UNIVERSAL_SDK_COMPATIBILITY"):
+                state = e.build_knowledge_index()
+                pins = state["concepts"][0]["source_pins"]
+                bad = e.record_review_observation(
+                    state, source_id="repo:modelcontextprotocol/python-sdk",
+                    claim_code=claim, reason_code="FIRST_PARTY_COUNTEREXAMPLE",
+                    observed_pin=pins["repo:modelcontextprotocol/python-sdk"])
+                row = bad["events"][0]
+                row["source_id"] = sid
+                row["observed_pin"] = pins[sid]
+                row["event_hash"] = e._digest({
+                    k: v for k, v in row.items() if k != "event_hash"})
+                bad["latest_event_hash"] = row["event_hash"]
+                bad["content_sha256"] = e._digest(e._core(bad))
+                with self.subTest(source=sid, claim=claim):
+                    with self.assertRaises(e.EvolutionError):
+                        e.validate_knowledge_index(bad)
+
+    def test_rehashed_wrong_types_are_not_equivalent_to_canonical_claims(self):
+        canonical = e.build_fixed_evolution_demo()
+        for key, value in (("rights_approved", 0),
+                           ("customer_release_authorized", 0),
+                           ("network_requests", False),
+                           ("operating_database_writes", 0.0),
+                           ("event_count", 4.0),
+                           ("concepts", tuple(canonical["concepts"]))):
+            bad = deepcopy(canonical)
+            bad[key] = value
+            bad["content_sha256"] = e._digest(e._core(bad))
+            with self.subTest(key=key):
+                with self.assertRaises(e.EvolutionError):
+                    e.validate_knowledge_index(bad)
+        bad = deepcopy(canonical)
+        bad["concepts"][0]["export_allowed"] = 0
+        bad["content_sha256"] = e._digest(e._core(bad))
+        with self.assertRaises(e.EvolutionError):
+            e.validate_knowledge_index(bad)
+
+    def test_each_public_operation_reuses_one_review_snapshot(self):
+        from unittest.mock import patch
+        state = e.build_knowledge_index()
+        sid = "repo:modelcontextprotocol/python-sdk"
+        kwargs = dict(source_id=sid, claim_code="ALL_OUTPUTS_ANONYMIZED",
+                      reason_code="FIRST_PARTY_COUNTEREXAMPLE",
+                      observed_pin=state["concepts"][0]["source_pins"][sid])
+        with patch.object(e, "_baseline", wraps=e._baseline) as reader:
+            recorded = e.record_review_observation(state, **kwargs)
+            self.assertEqual(reader.call_count, 1)
+            reader.reset_mock()
+            self.assertEqual(e.record_review_observation(recorded, **kwargs), recorded)
+            self.assertEqual(reader.call_count, 1)
+            reader.reset_mock()
+            self.assertEqual(e.validate_knowledge_index(recorded), recorded)
+            self.assertEqual(reader.call_count, 1)
+        self.assertEqual(state["event_count"], 0)
+        self.assertEqual(recorded["event_count"], 1)
+
     def test_deterministic_fixed_replay(self):
         self.assertEqual(e.build_fixed_evolution_demo(),
                          e.build_fixed_evolution_demo())
